@@ -1,0 +1,31 @@
+{
+  "currency": "PKR",
+  "protected_limit_units": 200,
+  "protected_loss_months": 6,
+  "notes": "Editable Pakistan residential tariff configuration. Update rates anytime to match your DISCO (IESCO, LESCO, MEPCO, KE, etc.) latest NEPRA notification.",
+  "protected_slabs": [
+    { "min_units": 1, "max_units": 100, "rate_pkr": 11.69, "label": "Protected 1-100" },
+    { "min_units": 101, "max_units": 200, "rate_pkr": 14.16, "label": "Protected 101-200" }
+  ],
+  "non_protected_slabs": [
+    { "min_units": 1, "max_units": 100, "rate_pkr": 23.59, "label": "Non-Protected 1-100" },
+    { "min_units": 101, "max_units": 200, "rate_pkr": 30.07, "label": "Non-Protected 101-200" },
+    { "min_units": 201, "max_units": 300, "rate_pkr": 34.26, "label": "Non-Protected 201-300" },
+    { "min_units": 301, "max_units": 400, "rate_pkr": 39.15, "label": "Non-Protected 301-400" },
+    { "min_units": 401, "max_units": 500, "rate_pkr": 41.36, "label": "Non-Protected 401-500" },
+    { "min_units": 501, "max_units": 600, "rate_pkr": 42.78, "label": "Non-Protected 501-600" },
+    { "min_units": 601, "max_units": 700, "rate_pkr": 43.92, "label": "Non-Protected 601-700" },
+    { "min_units": 701, "max_units": 999999, "rate_pkr": 48.84, "label": "Non-Protected 700+" }
+  ],
+  "fixed_charges_pkr": {
+    "protected": 200.0,
+    "non_protected_up_to_300": 400.0,
+    "non_protected_over_300": 675.0
+  },
+  "taxes_and_surcharges": {
+    "electricity_duty_pct": 1.5,
+    "gst_pct": 18.0,
+    "tv_fee_pkr": 35.0,
+    "fca_per_unit_pkr": 1.50
+  }
+}

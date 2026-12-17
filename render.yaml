@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: slabguard-pk
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
