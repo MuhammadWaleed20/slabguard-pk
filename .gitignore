@@ -1,9 +1,25 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python & virtual environments
 .venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
+*.pyd
 .pytest_cache/
+
+# Local runtime DB & trained model artifacts
 data/*.db
+data/*.sqlite*
+models/*.pkl
 models/*.joblib
+
+# OS & editor clutter
 .DS_Store
 Thumbs.db
+.vscode/
+.idea/

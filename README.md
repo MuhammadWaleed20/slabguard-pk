@@ -1,47 +1,47 @@
-# ⚡ Slab-Guard PK — Weather-Aware Pure ML Electricity Advisor
+# ⚡ Slab-Guard PK — Daily Meter Photo & 200-Unit Tracker
 
-A complete, real-life electricity monitoring, forecasting, and **200-unit slab-cliff protection** system built for Pakistani households (IESCO, LESCO, MEPCO, KE, etc.).
+A clean, fast web app for Pakistani households (IESCO, LESCO, MEPCO, KE) to upload a **daily electricity meter photo or 30-second video**, automatically brighten/enhance the LCD screen, read cumulative `kWh` via **Gemini Vision with 4-model failover**, and track daily consumption so you stay safely under the **200-unit Protected slab cliff**.
 
-## What It Does
-1. **Live Weather Integration (Open-Meteo API — Free, No API Key):** Pulls up to 16 days of daily max/min temperature, humidity, rainfall, heat index, and weather conditions (*Clear, Rain, Heatwave, Fog/Smog*) for your Pakistani city.
-2. **Pure Classical ML Forecasting:** Uses **LightGBM** (with `scikit-learn` fallback) to train three chronological quantile models (**P10 Best Case / P50 Expected / P90 Worst Case**) using weather physics (Cooling/Heating Degree Days, Heat Index), calendar cycles, and causal habit lags.
-3. **Pakistan 200-Unit Slab-Cliff Engine:** Models the **Protected (≤200 units)** vs. **Non-Protected (>200 units)** jump, calculates exact rupee savings for staying under 200, and warns about the 6-month protected status loss.
-4. **Actionable Daily Usage Mode:** Outputs **SAFE (Green)**, **CAUTION (Yellow)**, or **SLAB DANGER (Red)** with your exact safe daily unit cap and concrete Pakistani appliance cutbacks (Inverter AC, iron, water motor, geyser).
-5. **Automated Meter Reading Ready:** Includes a production **FastAPI** ingestion endpoint (`POST /api/reading`), ready-to-flash **ESP32 LED blink sensor firmware** (`hardware/esp32_led_reader.ino`), and an optional phone-photo OCR helper (`scripts/meter_photo_ocr.py`).
-6. **Energy-Waste Anomaly Detection:** Uses **Isolation Forest** to spot abnormal days where an appliance wasted electricity.
+*(Ready for future hardware too: when your NodeMCU + PZEM-004T arrives, it posts straight into the same `POST /api/reading` endpoint.)*
 
-## Quick Start (Windows PowerShell / VS Code)
+## Key Features
+- **Auto Brightness, Contrast & Glare Enhancement:** Automatically adjusts gamma, boosts LAB-space CLAHE contrast, and sharpens 7-segment LCD digits—displaying the enhanced image side-by-side so you can verify your reading easily.
+- **4-Model Gemini Vision Failover (1 Primary + 3 Spares):** Uses `gemini-3.6-flash` → `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-flash-latest`. If any model hits rate limits or errors, it automatically switches to the next spare.
+- **Daily Consumption & 200-Unit Protection:** Automatically computes daily units (`+kWh`), cycle total, remaining safe headroom, safe daily cap, and live Open-Meteo city weather.
+- **`.env` Ready & Safe for GitHub:** Loads `GEMINI_API_KEY` automatically from `.env` locally (ignored by `.gitignore`) or from Render Environment Variables in production.
 
+## Local Setup (Windows PowerShell)
 ```powershell
-# 1. Unzip and enter the folder
-cd slabguard-pk
-
-# 2. Create & activate a virtual environment
+# 1. Create & activate virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 3. Install dependencies
-pip install -r requirements.txt
+# 2. Install dependencies
+pip install -r requirements-render.txt
 
-# 4. Initialize SQLite database & train Pure ML models
+# 3. Create your local .env file and paste your free key from https://aistudio.google.com/apikey
+copy .env.example .env
+# Open .env and replace GEMINI_API_KEY=... with your real key
+
+# 4. Initialize database & ML model (one-time)
 python scripts/bootstrap.py
 
-# 5. Launch the real-life dashboard
-streamlit run app.py
-```
-
-### Optional: Start the Automated Meter-Reading API Server
-Open a second terminal (with `.venv` active):
-```powershell
+# 5. Run the web app
 uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
-Interactive API docs will be available at `http://127.0.0.1:8000/docs`.
+Open **`http://127.0.0.1:8000`** in your browser.
 
-## Automated Meter Reading (ESP32 LED Blink Sensor)
-1. Open `hardware/esp32_led_reader.ino` in Arduino IDE.
-2. Set your `WIFI_SSID`, `WIFI_PASSWORD`, and your laptop/server local IP in `API_URL`.
-3. Tape a small LDR/photodiode sensor on the **outside glass** of your digital meter over the blinking red `3200 imp/kWh` LED (never open or tamper with the meter seal).
-4. The ESP32 posts live unit counts every 5 minutes straight into SQLite.
+## Deploy to GitHub & Render
+1. Push your repo to GitHub (`.env` is safely ignored by `.gitignore`):
+   ```powershell
+   git add .
+   git commit -m "Clean Slab-Guard PK v2 with daily photo tracker and 4-model Gemini failover"
+   git push
+   ```
+2. On **[dashboard.render.com](https://dashboard.render.com)** → **New +** → **Web Service** → connect your repo → choose **Docker** (Free tier).
+3. In Render **Environment Variables**, add:
+   - `GEMINI_API_KEY` = *(your key from Google AI Studio)*
+4. Click **Deploy web service**. Once Live, open your `https://...onrender.com` link on your phone and upload a meter photo daily!
 
 ## Run Tests
 ```powershell

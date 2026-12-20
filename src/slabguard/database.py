@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from slabguard.config import DB_PATH, ensure_directories
+from slabguard.config import DB_PATH, DEFAULT_CITY, DEFAULT_TARGET_SLAB, ensure_directories
 
 
 class SlabGuardDB:
@@ -32,11 +32,13 @@ class SlabGuardDB:
                 """
                 CREATE TABLE IF NOT EXISTS household_profile (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
-                    city TEXT NOT NULL DEFAULT 'Rawalpindi',
+                    city TEXT NOT NULL DEFAULT 'Islamabad',
                     billing_start_day INTEGER NOT NULL DEFAULT 1,
                     target_slab_units INTEGER NOT NULL DEFAULT 200,
                     meter_imp_per_kwh INTEGER NOT NULL DEFAULT 3200,
-                    cycle_start_kwh REAL NOT NULL DEFAULT 10000.0,
+                    cycle_start_kwh REAL NOT NULL DEFAULT 0.0,
+                    cycle_start_date TEXT NOT NULL DEFAULT '',
+                    is_configured INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
 
@@ -61,15 +63,22 @@ class SlabGuardDB:
                 );
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(household_profile)").fetchall()}
+            if "cycle_start_date" not in cols:
+                conn.execute("ALTER TABLE household_profile ADD COLUMN cycle_start_date TEXT NOT NULL DEFAULT ''")
+            if "is_configured" not in cols:
+                conn.execute("ALTER TABLE household_profile ADD COLUMN is_configured INTEGER NOT NULL DEFAULT 0")
+
             cur = conn.execute("SELECT COUNT(*) AS c FROM household_profile")
             if cur.fetchone()["c"] == 0:
                 conn.execute(
                     """
                     INSERT INTO household_profile
-                    (id, city, billing_start_day, target_slab_units, meter_imp_per_kwh, cycle_start_kwh, updated_at)
-                    VALUES (1, 'Rawalpindi', 1, 200, 3200, 10000.0, ?)
+                    (id, city, billing_start_day, target_slab_units, meter_imp_per_kwh,
+                     cycle_start_kwh, cycle_start_date, is_configured, updated_at)
+                    VALUES (1, ?, 1, ?, 3200, 0.0, '', 0, ?)
                     """,
-                    (datetime.now().isoformat(timespec="seconds"),),
+                    (DEFAULT_CITY, DEFAULT_TARGET_SLAB, datetime.now().isoformat(timespec="seconds")),
                 )
 
     def get_profile(self) -> Dict[str, Any]:
@@ -84,14 +93,30 @@ class SlabGuardDB:
         target_slab_units: Optional[int] = None,
         meter_imp_per_kwh: Optional[int] = None,
         cycle_start_kwh: Optional[float] = None,
+        cycle_start_date: Optional[str] = None,
+        is_configured: Optional[bool] = None,
     ) -> Dict[str, Any]:
         current = self.get_profile()
+
+        resolved_date = cycle_start_date if cycle_start_date is not None else current.get("cycle_start_date", "")
+        resolved_day = int(billing_start_day) if billing_start_day is not None else int(current["billing_start_day"])
+        if cycle_start_date:
+            try:
+                parsed = date.fromisoformat(cycle_start_date[:10])
+                resolved_date = parsed.isoformat()
+                if billing_start_day is None:
+                    resolved_day = min(parsed.day, 28)
+            except ValueError:
+                pass
+
         updated = {
             "city": city if city is not None else current["city"],
-            "billing_start_day": int(billing_start_day) if billing_start_day is not None else current["billing_start_day"],
+            "billing_start_day": resolved_day,
             "target_slab_units": int(target_slab_units) if target_slab_units is not None else current["target_slab_units"],
             "meter_imp_per_kwh": int(meter_imp_per_kwh) if meter_imp_per_kwh is not None else current["meter_imp_per_kwh"],
             "cycle_start_kwh": float(cycle_start_kwh) if cycle_start_kwh is not None else current["cycle_start_kwh"],
+            "cycle_start_date": resolved_date,
+            "is_configured": int(bool(is_configured)) if is_configured is not None else int(current.get("is_configured", 0)),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
         }
         with self._connect() as conn:
@@ -103,10 +128,34 @@ class SlabGuardDB:
                     target_slab_units = :target_slab_units,
                     meter_imp_per_kwh = :meter_imp_per_kwh,
                     cycle_start_kwh = :cycle_start_kwh,
+                    cycle_start_date = :cycle_start_date,
+                    is_configured = :is_configured,
                     updated_at = :updated_at
                 WHERE id = 1
                 """,
                 updated,
+            )
+        return self.get_profile()
+
+    def clear_meter_readings(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM meter_readings")
+            return int(cur.rowcount)
+
+    def reset_cycle(self) -> Dict[str, Any]:
+        """Clear saved meter readings and reset setup status for a fresh user or new cycle."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM meter_readings")
+            conn.execute(
+                """
+                UPDATE household_profile
+                SET cycle_start_kwh = 0.0,
+                    cycle_start_date = '',
+                    is_configured = 0,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (datetime.now().isoformat(timespec="seconds"),),
             )
         return self.get_profile()
 
@@ -144,19 +193,36 @@ class SlabGuardDB:
             "source": source,
         }
 
-    def get_latest_meter_reading(self) -> Optional[Dict[str, Any]]:
+    def get_latest_meter_reading(self, since_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT 1"
-            ).fetchone()
+            if since_date:
+                row = conn.execute(
+                    "SELECT * FROM meter_readings WHERE reading_date >= ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                    (since_date[:10],),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT 1"
+                ).fetchone()
             return dict(row) if row else None
 
-    def list_meter_readings(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def delete_meter_reading(self, reading_id: int) -> bool:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            cur = conn.execute("DELETE FROM meter_readings WHERE id = ?", (int(reading_id),))
+            return cur.rowcount > 0
+
+    def list_meter_readings(self, limit: int = 50, since_date: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            if since_date:
+                rows = conn.execute(
+                    "SELECT * FROM meter_readings WHERE reading_date >= ? ORDER BY recorded_at DESC, id DESC LIMIT ?",
+                    (since_date[:10], limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def upsert_daily_usage_df(self, df: pd.DataFrame) -> int:

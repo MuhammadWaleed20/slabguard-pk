@@ -3,1152 +3,752 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Slab-Guard PK — Weather-Aware Electricity & 200-Unit Cliff Advisor</title>
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <title>Slab-Guard — Electricity Usage Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
-    input[type="range"] { accent-color: #10b981; }
-    .tab-btn[data-active="true"] {
-      background-color: rgba(16, 185, 129, 0.14);
-      color: #34d399;
-      border-color: rgba(16, 185, 129, 0.35);
+    :root {
+      --bg-page: #F7F4EF;
+      --bg-card: #FFFFFF;
+      --bg-soft: #F3EFE8;
+      --border-warm: #E6DFD3;
+      --text-primary: #1F1D1A;
+      --text-secondary: #5C564E;
+      --text-muted: #8C8478;
+      --accent: #C45D35;
+      --accent-hover: #A84C29;
+      --sage: #2B6A53;
+      --sage-bg: #ECF5F0;
+      --amber: #B4690E;
+      --amber-bg: #FEF6E7;
+      --danger: #B8383B;
+      --danger-bg: #FDECEC;
     }
-    .glass-card {
-      background: rgba(15, 23, 42, 0.78);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      backdrop-filter: blur(12px);
+    body {
+      background-color: var(--bg-page);
+      color: var(--text-primary);
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     }
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: #0f172a; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+    .surface-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-warm);
+      box-shadow: 0 1px 2px rgba(45, 36, 24, 0.04), 0 6px 20px rgba(45, 36, 24, 0.03);
+    }
+    .btn-primary {
+      background-color: var(--accent);
+      color: #FFFFFF;
+      transition: background-color 0.15s ease;
+    }
+    .btn-primary:hover { background-color: var(--accent-hover); }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-secondary {
+      background-color: #FFFFFF;
+      border: 1px solid var(--border-warm);
+      color: var(--text-primary);
+      transition: background-color 0.15s ease;
+    }
+    .btn-secondary:hover { background-color: var(--bg-soft); }
+    .warm-input {
+      background-color: #FCFBF9;
+      border: 1px solid var(--border-warm);
+      color: var(--text-primary);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .warm-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(196, 93, 53, 0.12);
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
   </style>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen antialiased selection:bg-emerald-500/30">
-  <!-- Toast Container -->
-  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 shadow-xl transition-all"></div>
+<body class="min-h-screen antialiased">
+  <div class="mx-auto max-w-4xl px-4 py-7 sm:px-6">
 
-  <!-- Top Navigation -->
-  <header class="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <!-- Clean Header -->
+    <header class="mb-7 flex items-center justify-between">
       <div class="flex items-center gap-3">
-        <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-lg shadow-emerald-500/20">
-          <i data-lucide="zap" class="h-5 w-5 stroke-[2.5]"></i>
+        <div class="flex h-10 w-10 items-center justify-center rounded-xl" style="background-color: #F6E6DD; color: #C45D35;">
+          <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
         </div>
         <div>
-          <h1 class="text-base font-bold tracking-tight text-white sm:text-lg">Slab-Guard PK</h1>
-          <p class="text-xs text-slate-400">Weather-Aware ML Electricity Advisor</p>
+          <h1 class="text-lg font-bold tracking-tight" style="color: var(--text-primary);">Slab-Guard</h1>
+          <p class="text-xs" style="color: var(--text-muted);">Daily electricity tracker</p>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 sm:gap-3">
-        <select id="citySelect" aria-label="Select City" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-100 focus:border-emerald-400 focus:outline-none sm:text-sm">
-          <option value="Rawalpindi">Rawalpindi</option>
-          <option value="Islamabad">Islamabad</option>
-          <option value="Gujar Khan">Gujar Khan</option>
-          <option value="Lahore">Lahore</option>
-          <option value="Karachi">Karachi</option>
-          <option value="Multan">Multan</option>
-          <option value="Faisalabad">Faisalabad</option>
-          <option value="Peshawar">Peshawar</option>
-          <option value="Quetta">Quetta</option>
-        </select>
-
-        <select id="targetSlabSelect" aria-label="Target Slab" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-100 focus:border-emerald-400 focus:outline-none sm:text-sm">
-          <option value="200">Limit: 200 Units (Protected)</option>
-          <option value="300">Limit: 300 Units</option>
-          <option value="100">Limit: 100 Units</option>
-        </select>
-
-        <div id="weatherPill" class="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200">
-          <i data-lucide="cloud-sun" class="h-3.5 w-3.5 text-amber-400"></i>
-          <span id="weatherPillText">Loading weather...</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Navigation Tabs -->
-    <div class="mx-auto flex max-w-7xl gap-1.5 overflow-x-auto px-4 pb-3 sm:px-6">
-      <button type="button" data-tab="overview" data-active="true" class="tab-btn flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-3.5 py-1.5 text-xs font-semibold text-slate-400 transition hover:text-slate-200 sm:text-sm">
-        <i data-lucide="gauge" class="h-4 w-4"></i> Slab Guard
+      <button id="toggleSettingsBtn" type="button" class="btn-secondary hidden rounded-xl px-3.5 py-2 text-xs font-semibold">
+        Cycle Settings
       </button>
-      <button type="button" data-tab="weather" data-active="false" class="tab-btn flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-3.5 py-1.5 text-xs font-semibold text-slate-400 transition hover:text-slate-200 sm:text-sm">
-        <i data-lucide="cloud-rain" class="h-4 w-4"></i> Weather & Forecast
-      </button>
-      <button type="button" data-tab="meter" data-active="false" class="tab-btn flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-3.5 py-1.5 text-xs font-semibold text-slate-400 transition hover:text-slate-200 sm:text-sm">
-        <i data-lucide="activity" class="h-4 w-4"></i> Meter & ESP32
-      </button>
-      <button type="button" data-tab="tariffs" data-active="false" class="tab-btn flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-3.5 py-1.5 text-xs font-semibold text-slate-400 transition hover:text-slate-200 sm:text-sm">
-        <i data-lucide="receipt" class="h-4 w-4"></i> Tariff Cliff
-      </button>
-    </div>
-  </header>
+    </header>
 
-  <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-    <!-- ==================== VIEW 1: OVERVIEW & SLAB GUARD ==================== -->
-    <section id="view-overview" class="space-y-6">
-      <!-- Status Banner -->
-      <div id="statusBanner" class="flex flex-col justify-between gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center">
-        <div class="flex items-start gap-3.5">
-          <div id="statusIconWrap" class="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
-            <i id="statusIcon" data-lucide="shield-check" class="h-6 w-6"></i>
-          </div>
-          <div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span id="statusBadge" class="rounded-full px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider">SAFE MODE</span>
-              <span id="usageLevelTag" class="rounded-full bg-slate-900/70 px-2.5 py-0.5 text-xs font-semibold text-slate-200">Recommended: NORMAL Usage</span>
-            </div>
-            <h2 id="statusHeadline" class="mt-1.5 text-base font-bold text-white sm:text-lg">Analyzing your billing cycle...</h2>
-            <p id="statusSubtext" class="mt-0.5 text-xs text-slate-300 sm:text-sm"></p>
-          </div>
-        </div>
-        <div class="shrink-0 rounded-xl bg-slate-950/60 px-4 py-3 text-right">
-          <p class="text-xs text-slate-400">Safe Daily Budget</p>
-          <p id="bannerDailyCap" class="text-2xl font-extrabold text-white">0.0 <span class="text-sm font-medium text-slate-400">kWh/day</span></p>
-        </div>
-      </div>
+    <!-- FIRST-TIME SETUP VIEW (New User Onboarding) -->
+    <section id="setupView" class="mx-auto hidden max-w-lg py-4">
+      <div class="surface-card overflow-hidden rounded-2xl">
+        <div class="h-1.5 w-full" style="background-color: var(--accent);"></div>
+        <div class="p-6 sm:p-8">
+          <h2 class="text-xl font-bold tracking-tight" style="color: var(--text-primary);">Set up your billing cycle</h2>
+          <p class="mt-1.5 text-sm leading-relaxed" style="color: var(--text-secondary);">
+            Enter the details from your latest electricity bill to start tracking daily usage, remaining units, and weather-adjusted bill estimates.
+          </p>
 
-      <!-- KPI Strip -->
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div class="glass-card rounded-2xl p-4">
-          <div class="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Units Used So Far</span>
-            <i data-lucide="plug-zap" class="h-4 w-4 text-cyan-400"></i>
-          </div>
-          <p id="kpiUsed" class="mt-2 text-2xl font-extrabold text-white">128.0 kWh</p>
-          <p id="kpiDaysLeft" class="mt-1 text-xs text-slate-400">12 days left in billing cycle</p>
-        </div>
-
-        <div class="glass-card rounded-2xl p-4">
-          <div class="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>ML Projected Month-End</span>
-            <i data-lucide="trending-up" class="h-4 w-4 text-emerald-400"></i>
-          </div>
-          <p id="kpiProjected" class="mt-2 text-2xl font-extrabold text-white">206.4 kWh</p>
-          <p id="kpiRange" class="mt-1 text-xs text-slate-400">P10–P90 band: 192 – 221 kWh</p>
-        </div>
-
-        <div class="glass-card rounded-2xl p-4">
-          <div class="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Cliff Crossing Risk</span>
-            <i data-lucide="alert-triangle" class="h-4 w-4 text-amber-400"></i>
-          </div>
-          <p id="kpiRisk" class="mt-2 text-2xl font-extrabold text-white">68%</p>
-          <p id="kpiBurn" class="mt-1 text-xs text-slate-400">Expected burn: 6.5 kWh/day</p>
-        </div>
-
-        <div class="glass-card rounded-2xl p-4">
-          <div class="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Savings If Under Limit</span>
-            <i data-lucide="wallet" class="h-4 w-4 text-emerald-400"></i>
-          </div>
-          <p id="kpiSavings" class="mt-2 text-2xl font-extrabold text-emerald-400">Rs. 3,420</p>
-          <p id="kpiEstBill" class="mt-1 text-xs text-slate-400">Est. bill: Rs. 6,980</p>
-        </div>
-      </div>
-
-      <!-- Interactive Controls + Daily Forecast Chart -->
-      <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <!-- Left: Live Scenario Simulator & Meter Sliders -->
-        <div class="glass-card space-y-5 rounded-2xl p-5 lg:col-span-4">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-bold text-white">Live Cycle Controls</h3>
-            <button id="resetControlsBtn" type="button" class="text-xs font-medium text-emerald-400 hover:text-emerald-300">Reset</button>
-          </div>
-
-          <div>
-            <div class="mb-1.5 flex justify-between text-xs">
-              <span class="text-slate-300">Units Used So Far</span>
-              <span id="sliderUsedLabel" class="font-bold text-white">128 kWh</span>
-            </div>
-            <input id="sliderUsed" type="range" min="10" max="320" step="1" value="128" class="w-full cursor-pointer" />
-          </div>
-
-          <div>
-            <div class="mb-1.5 flex justify-between text-xs">
-              <span class="text-slate-300">Days Left in Billing Cycle</span>
-              <span id="sliderDaysLabel" class="font-bold text-white">12 days</span>
-            </div>
-            <input id="sliderDays" type="range" min="1" max="28" step="1" value="12" class="w-full cursor-pointer" />
-          </div>
-
-          <div>
-            <div class="mb-1.5 flex justify-between text-xs">
-              <span class="text-slate-300">Household Base Load (Fans/Fridge)</span>
-              <span id="sliderBaseLabel" class="font-bold text-white">4.2 kWh/day</span>
-            </div>
-            <input id="sliderBase" type="range" min="2.0" max="8.0" step="0.2" value="4.2" class="w-full cursor-pointer" />
-          </div>
-
-          <!-- Progress Bar toward 200-unit cliff -->
-          <div class="rounded-xl bg-slate-900/80 p-3.5">
-            <div class="mb-1.5 flex items-center justify-between text-xs">
-              <span class="font-medium text-slate-300">Cycle Progress vs Limit</span>
-              <span id="progressPctLabel" class="font-bold text-emerald-400">64%</span>
-            </div>
-            <div class="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-              <div id="progressBarFill" class="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-300" style="width: 64%"></div>
-            </div>
-            <p id="protectedWarning" class="mt-2.5 hidden text-xs leading-relaxed text-amber-300">
-              Crossing 200 units can remove <strong>Protected</strong> status for 6 months, keeping per-unit rates higher on future bills too.
-            </p>
-          </div>
-        </div>
-
-        <!-- Right: Daily Forecast Chart -->
-        <div class="glass-card rounded-2xl p-5 lg:col-span-8">
-          <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <form id="setupForm" class="mt-6 space-y-4">
             <div>
-              <h3 class="text-sm font-bold text-white">Weather-Driven Daily Unit Forecast</h3>
-              <p id="chartSubtitle" class="text-xs text-slate-400">Predicted daily kWh (P50) with P10–P90 uncertainty band vs Safe Daily Cap</p>
+              <label for="setupStartKwh" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">
+                Last Bill Meter Reading (kWh)
+              </label>
+              <input id="setupStartKwh" type="number" step="0.01" min="0" required placeholder="e.g. 1245.5"
+                class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm tabular" />
+              <p class="mt-1 text-xs" style="color: var(--text-muted);">Printed as "Present Reading" on your latest bill.</p>
             </div>
-            <span id="weatherOutlookBadge" class="rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200">Moderate weather</span>
-          </div>
-          <div class="relative h-72 w-full">
-            <canvas id="forecastChart"></canvas>
-          </div>
-        </div>
-      </div>
 
-      <!-- Interactive Appliance Action Plan -->
-      <div class="glass-card rounded-2xl p-5">
-        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="text-sm font-bold text-white">Interactive Appliance Saver Plan</h3>
-            <p class="text-xs text-slate-400">Tick actions your household can follow today—watch your projected month-end units &amp; bill drop live.</p>
-          </div>
-          <div class="rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300">
-            Active Daily Cut: <span id="activeCutTotal">0.0</span> kWh/day
-          </div>
-        </div>
-        <div id="applianceGrid" class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3"></div>
-      </div>
-    </section>
-
-    <!-- ==================== VIEW 2: WEATHER & 14-DAY FORECAST ==================== -->
-    <section id="view-weather" class="hidden space-y-6">
-      <div class="glass-card rounded-2xl p-5">
-        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="text-base font-bold text-white">Temperature vs. Predicted Daily Consumption</h3>
-            <p class="text-xs text-slate-400">Live Open-Meteo weather data feeds Cooling &amp; Heating Degree Days directly into the usage model.</p>
-          </div>
-          <button id="refreshWeatherBtn" type="button" class="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700">
-            <i data-lucide="refresh-cw" class="h-3.5 w-3.5"></i> Refresh Weather API
-          </button>
-        </div>
-        <div class="relative h-72 w-full">
-          <canvas id="weatherImpactChart"></canvas>
-        </div>
-      </div>
-
-      <div class="glass-card overflow-hidden rounded-2xl">
-        <div class="border-b border-slate-800 px-5 py-4">
-          <h3 class="text-sm font-bold text-white">Day-by-Day Weather &amp; Unit Breakdown</h3>
-        </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs sm:text-sm">
-            <thead class="bg-slate-900/90 text-xs uppercase text-slate-400">
-              <tr>
-                <th class="px-4 py-3">Date</th>
-                <th class="px-4 py-3">Weather</th>
-                <th class="px-4 py-3 text-right">High / Low</th>
-                <th class="px-4 py-3 text-right">Humidity</th>
-                <th class="px-4 py-3 text-right">Feels Like</th>
-                <th class="px-4 py-3 text-right">Predicted (P50)</th>
-                <th class="px-4 py-3 text-right">P10 – P90 Band</th>
-              </tr>
-            </thead>
-            <tbody id="weatherTableBody" class="divide-y divide-slate-800/70"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== VIEW 3: METER LOGGING & ESP32 AUTO-SYNC ==================== -->
-    <section id="view-meter" class="hidden space-y-6">
-      <!-- Meter & Bill Photo Upload Card -->
-      <div class="glass-card rounded-2xl border border-emerald-500/30 p-5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="text-base font-bold text-white">Upload Meter Photo, 30s Video, or IESCO Bill</h3>
-            <p class="mt-1 text-xs text-slate-400">Upload a meter photo, a <strong>15–30 second video</strong> of your cycling AMI meter (<code class="text-emerald-300">.mp4 / .mov</code>), or your IESCO bill. The server automatically skips Date/Voltage screens and extracts your <code class="text-emerald-300">kWh</code>.</p>
-          </div>
-          <span class="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">POST /api/reading/photo</span>
-        </div>
-
-        <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div class="space-y-3 lg:col-span-7">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label for="photoFileInput" class="mb-1 block text-xs font-medium text-slate-300">Select Photo or 30s Video (.jpg, .png, .mp4, .mov)</label>
-                <input id="photoFileInput" type="file" accept="image/*,video/*" class="w-full cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-200 file:mr-3 file:rounded-md file:border-0 file:bg-emerald-500 file:px-3 file:py-1 file:text-xs file:font-bold file:text-slate-950 hover:file:bg-emerald-400" />
+                <label for="setupStartDate" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">
+                  Last Bill Reading Date
+                </label>
+                <input id="setupStartDate" type="date" required
+                  class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
               </div>
+
               <div>
-                <label for="photoCycleStart" class="mb-1 block text-xs font-medium text-slate-300">Last Bill Reading (Cycle Start kWh)</label>
-                <input id="photoCycleStart" type="number" step="0.01" value="771.07" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none" />
+                <label for="setupLimit" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">
+                  Monthly Unit Limit
+                </label>
+                <input id="setupLimit" type="number" min="50" max="2000" value="200" required
+                  class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm tabular" />
               </div>
             </div>
-            <div class="flex flex-wrap items-center gap-3">
-              <button id="uploadPhotoBtn" type="button" class="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-emerald-400">
-                Scan Photo / Video &amp; Update Units
-              </button>
-              <span id="photoStatusMsg" class="text-xs text-slate-400">Ready — choose a meter photo or 30s video.</span>
-            </div>
-            <div id="photoResultBox" class="hidden rounded-xl border border-slate-700 bg-slate-900/90 p-3.5 text-xs text-slate-200"></div>
-          </div>
 
-          <div class="flex items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/70 p-3 lg:col-span-5">
-            <img id="photoPreviewImg" alt="Meter photo preview" class="hidden max-h-44 rounded-lg object-contain" />
-            <video id="photoPreviewVideo" controls muted playsinline class="hidden max-h-44 rounded-lg object-contain"></video>
-            <p id="photoPreviewPlaceholder" class="text-center text-xs text-slate-500">Photo or video preview will appear here</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <!-- Log Reading Form -->
-        <div class="glass-card rounded-2xl p-5">
-          <h3 class="text-base font-bold text-white">Log Meter Reading</h3>
-          <p class="mt-1 text-xs text-slate-400">Enter today's daily usage or cumulative meter reading—your cycle total and forecast update immediately.</p>
-          <form id="meterLogForm" class="mt-4 space-y-4">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label for="logDate" class="mb-1 block text-xs font-medium text-slate-300">Date</label>
-                <input id="logDate" type="date" required class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none" />
-              </div>
-              <div>
-                <label for="logUnits" class="mb-1 block text-xs font-medium text-slate-300">Units Consumed (kWh)</label>
-                <input id="logUnits" type="number" step="0.1" min="0.1" max="80" value="6.4" required class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none" />
-              </div>
-            </div>
             <div>
-              <label for="logNote" class="mb-1 block text-xs font-medium text-slate-300">Note (Optional)</label>
-              <input id="logNote" type="text" placeholder="e.g., AC ran 3 hrs, guests visited" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none" />
+              <label for="setupCity" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">
+                City (for weather-aware forecast)
+              </label>
+              <select id="setupCity" class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm">
+                <option value="Islamabad">Islamabad</option>
+                <option value="Rawalpindi">Rawalpindi</option>
+                <option value="Lahore">Lahore</option>
+                <option value="Karachi">Karachi</option>
+                <option value="Faisalabad">Faisalabad</option>
+                <option value="Multan">Multan</option>
+                <option value="Peshawar">Peshawar</option>
+                <option value="Quetta">Quetta</option>
+                <option value="Sialkot">Sialkot</option>
+                <option value="Gujranwala">Gujranwala</option>
+                <option value="Hyderabad">Hyderabad</option>
+                <option value="Gujar Khan">Gujar Khan</option>
+              </select>
             </div>
-            <div class="flex flex-wrap gap-2">
-              <button type="submit" class="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-emerald-400">
-                Save Reading &amp; Recalculate
-              </button>
-              <button id="exportCsvBtn" type="button" class="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-800">
-                Export CSV
-              </button>
-            </div>
+
+            <button type="submit" class="btn-primary mt-2 w-full rounded-xl py-3 text-sm font-semibold">
+              Start Tracking
+            </button>
           </form>
         </div>
+      </div>
+    </section>
 
-        <!-- ESP32 Auto-Reader Integration -->
-        <div class="glass-card rounded-2xl p-5">
-          <div class="flex items-center justify-between">
-            <h3 class="text-base font-bold text-white">ESP32 Blinking-LED Auto-Reader</h3>
-            <span class="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-xs font-semibold text-cyan-300">3200 imp/kWh</span>
+    <!-- MAIN DASHBOARD VIEW -->
+    <main id="dashboardView" class="hidden space-y-6">
+
+      <!-- Collapsible Cycle Settings -->
+      <section id="settingsPanel" class="surface-card hidden rounded-2xl p-5">
+        <div class="mb-4 flex items-center justify-between">
+          <h2 class="text-sm font-bold" style="color: var(--text-primary);">Cycle Settings</h2>
+          <button id="resetCycleBtn" type="button" class="text-xs font-semibold hover:underline" style="color: var(--danger);">
+            Start New Cycle / Reset
+          </button>
+        </div>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label for="editStartKwh" class="mb-1 block text-xs font-medium" style="color: var(--text-secondary);">Last Bill Reading (kWh)</label>
+            <input id="editStartKwh" type="number" step="0.01" min="0" class="warm-input w-full rounded-xl px-3 py-2 text-sm tabular" />
           </div>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Tape an LDR/photodiode sensor outside the glass over your meter's red <code class="text-slate-200">IMP</code> LED. When running the full FastAPI backend locally (<code class="text-emerald-300">slabguard-pk.zip</code>), the ESP32 posts live readings automatically to this endpoint:
-          </p>
-          <div class="relative mt-3">
-            <pre id="espSnippet" class="overflow-x-auto rounded-xl bg-slate-950 p-3.5 text-xs text-emerald-300">POST /api/reading
-Headers:
-  Content-Type: application/json
-  X-API-Token: slabguard-dev-token
-Body:
-  {"pulse_count": 3200, "imp_per_kwh": 3200, "source": "esp32_led"}</pre>
-            <button id="copyEspBtn" type="button" class="absolute right-2.5 top-2.5 rounded-md bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700">Copy</button>
+          <div>
+            <label for="editStartDate" class="mb-1 block text-xs font-medium" style="color: var(--text-secondary);">Last Bill Reading Date</label>
+            <input id="editStartDate" type="date" class="warm-input w-full rounded-xl px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="editLimit" class="mb-1 block text-xs font-medium" style="color: var(--text-secondary);">Monthly Unit Limit</label>
+            <input id="editLimit" type="number" min="50" max="2000" class="warm-input w-full rounded-xl px-3 py-2 text-sm tabular" />
+          </div>
+          <div>
+            <label for="editCity" class="mb-1 block text-xs font-medium" style="color: var(--text-secondary);">City</label>
+            <select id="editCity" class="warm-input w-full rounded-xl px-3 py-2 text-sm">
+              <option value="Islamabad">Islamabad</option>
+              <option value="Rawalpindi">Rawalpindi</option>
+              <option value="Lahore">Lahore</option>
+              <option value="Karachi">Karachi</option>
+              <option value="Faisalabad">Faisalabad</option>
+              <option value="Multan">Multan</option>
+              <option value="Peshawar">Peshawar</option>
+              <option value="Quetta">Quetta</option>
+              <option value="Sialkot">Sialkot</option>
+              <option value="Gujranwala">Gujranwala</option>
+              <option value="Hyderabad">Hyderabad</option>
+              <option value="Gujar Khan">Gujar Khan</option>
+            </select>
           </div>
         </div>
-      </div>
+        <div class="mt-4 flex justify-end gap-2">
+          <button id="cancelSettingsBtn" type="button" class="btn-secondary rounded-xl px-4 py-2 text-xs font-semibold">Cancel</button>
+          <button id="saveSettingsBtn" type="button" class="btn-primary rounded-xl px-4 py-2 text-xs font-semibold">Save Changes</button>
+        </div>
+      </section>
 
-      <!-- Recent Logs Table -->
-      <div class="glass-card overflow-hidden rounded-2xl">
-        <div class="border-b border-slate-800 px-5 py-4">
-          <h3 class="text-sm font-bold text-white">Recent Meter Readings &amp; Anomaly Flags</h3>
+      <!-- 4 Essential Summary Cards -->
+      <section class="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        <div class="surface-card rounded-2xl p-5">
+          <p class="text-xs font-medium" style="color: var(--text-muted);">Units Used</p>
+          <p id="kpiUsed" class="mt-1.5 text-2xl font-bold tabular" style="color: var(--text-primary);">0.0</p>
+          <div class="mt-3 h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--bg-soft);">
+            <div id="kpiProgressBar" class="h-full rounded-full transition-all duration-300" style="width: 0%; background-color: var(--sage);"></div>
+          </div>
+          <p id="kpiLimitSub" class="mt-2 text-xs tabular" style="color: var(--text-muted);">of 200 unit limit</p>
+        </div>
+
+        <div class="surface-card rounded-2xl p-5">
+          <p class="text-xs font-medium" style="color: var(--text-muted);">Units Left</p>
+          <p id="kpiLeft" class="mt-1.5 text-2xl font-bold tabular" style="color: var(--sage);">200.0</p>
+          <p id="kpiSafePace" class="mt-3 text-xs tabular" style="color: var(--text-secondary);">Safe pace: — / day</p>
+        </div>
+
+        <div class="surface-card rounded-2xl p-5">
+          <p class="text-xs font-medium" style="color: var(--text-muted);">Daily Average</p>
+          <p id="kpiAvg" class="mt-1.5 text-2xl font-bold tabular" style="color: var(--text-primary);">0.0</p>
+          <p id="kpiLatestSub" class="mt-3 text-xs tabular" style="color: var(--text-secondary);">kWh / day</p>
+        </div>
+
+        <div class="surface-card rounded-2xl p-5">
+          <p class="text-xs font-medium" style="color: var(--text-muted);">Days Left</p>
+          <p id="kpiDaysLeft" class="mt-1.5 text-2xl font-bold tabular" style="color: var(--text-primary);">—</p>
+          <p id="kpiCycleDateSub" class="mt-3 text-xs" style="color: var(--text-secondary);">in current cycle</p>
+        </div>
+      </section>
+
+      <!-- Weather & Month-End Bill Forecast -->
+      <section class="surface-card rounded-2xl p-5">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:divide-x" style="border-color: var(--border-warm);">
+          <div>
+            <p class="text-xs font-medium" style="color: var(--text-muted);">Local Weather</p>
+            <p id="weatherMain" class="mt-1 text-base font-bold tabular" style="color: var(--text-primary);">Loading...</p>
+            <p id="weatherSub" class="mt-0.5 text-xs" style="color: var(--text-secondary);">Upcoming forecast</p>
+          </div>
+
+          <div class="sm:pl-5">
+            <p class="text-xs font-medium" style="color: var(--text-muted);">Month-End Projection</p>
+            <p id="forecastUnits" class="mt-1 text-base font-bold tabular" style="color: var(--text-primary);">—</p>
+            <p id="forecastCategory" class="mt-0.5 text-xs" style="color: var(--text-secondary);">Weather-adjusted pace</p>
+          </div>
+
+          <div class="sm:pl-5">
+            <p class="text-xs font-medium" style="color: var(--text-muted);">Estimated Bill</p>
+            <p id="forecastBill" class="mt-1 text-base font-bold tabular" style="color: var(--text-primary);">—</p>
+            <p id="forecastBillSub" class="mt-0.5 text-xs" style="color: var(--text-secondary);">Protected slab estimate</p>
+          </div>
+        </div>
+
+        <div id="weatherTipBox" class="mt-4 rounded-xl px-4 py-3 text-xs leading-relaxed" style="background-color: var(--bg-soft); color: var(--text-secondary);"></div>
+      </section>
+
+      <!-- Upload Daily Meter Photo -->
+      <section class="surface-card rounded-2xl p-5 sm:p-6">
+        <h2 class="text-base font-bold" style="color: var(--text-primary);">Log Today's Meter Reading</h2>
+        <p class="mt-1 text-xs" style="color: var(--text-secondary);">
+          Upload a meter photo or short video. Brightness and glare are enhanced automatically and your reading is logged right away.
+        </p>
+
+        <div class="mt-4 flex flex-wrap items-center gap-2.5">
+          <label class="warm-input flex flex-1 cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs">
+            <span class="rounded-lg px-3 py-1.5 font-semibold" style="background-color: var(--bg-soft); color: var(--text-primary);">
+              Choose Photo / Video
+            </span>
+            <span id="fileNameLabel" class="truncate" style="color: var(--text-muted);">No file selected</span>
+            <input id="mediaInput" type="file" accept="image/*,video/*" class="hidden" />
+          </label>
+
+          <button id="rotateBtn" type="button" class="btn-secondary hidden rounded-xl px-3.5 py-2.5 text-xs font-semibold">
+            Rotate 90° (<span id="rotateDegLabel">0°</span>)
+          </button>
+
+          <button id="scanBtn" type="button" class="btn-primary rounded-xl px-5 py-2.5 text-sm font-semibold">
+            Read Meter
+          </button>
+        </div>
+
+        <!-- Result / Confirmation Banner -->
+        <div id="resultBox" class="mt-4 hidden rounded-xl p-4 text-sm"></div>
+
+        <!-- Side-by-side Original vs Enhanced Preview -->
+        <div id="previewGrid" class="mt-4 hidden grid-cols-1 gap-4 sm:grid-cols-2">
+          <div class="rounded-xl p-3" style="background-color: var(--bg-soft); border: 1px solid var(--border-warm);">
+            <p class="mb-2 text-xs font-semibold" style="color: var(--text-secondary);">Original Photo</p>
+            <div class="flex h-48 items-center justify-center overflow-hidden rounded-lg bg-white">
+              <img id="origImg" alt="Original meter" class="hidden max-h-48 object-contain transition-transform duration-200" />
+              <video id="origVideo" controls muted playsinline class="hidden max-h-48 object-contain"></video>
+            </div>
+          </div>
+
+          <div class="rounded-xl p-3" style="background-color: var(--bg-soft); border: 1px solid var(--border-warm);">
+            <p class="mb-2 text-xs font-semibold" style="color: var(--sage);">Enhanced View</p>
+            <div class="flex h-48 items-center justify-center overflow-hidden rounded-lg bg-white">
+              <img id="enhancedImg" alt="Enhanced meter" class="hidden max-h-48 object-contain" />
+              <span id="enhancedPlaceholder" class="text-xs" style="color: var(--text-muted);">Appears after reading</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Clean Manual Entry Fallback -->
+        <form id="manualForm" class="mt-5 flex flex-wrap items-center gap-2.5 border-t pt-4" style="border-color: var(--border-warm);">
+          <span class="text-xs font-medium" style="color: var(--text-secondary);">Or enter meter reading manually:</span>
+          <input id="manualKwhInput" type="number" step="0.01" min="0" placeholder="e.g. 1280" required
+            class="warm-input w-36 rounded-xl px-3 py-2 text-xs tabular" />
+          <button type="submit" class="btn-secondary rounded-xl px-4 py-2 text-xs font-semibold">
+            Save Reading
+          </button>
+        </form>
+      </section>
+
+      <!-- Daily Usage Chart -->
+      <section class="surface-card rounded-2xl p-5 sm:p-6">
+        <div class="mb-4 flex items-center justify-between">
+          <h2 class="text-sm font-bold" style="color: var(--text-primary);">Daily Usage</h2>
+          <span class="text-xs" style="color: var(--text-muted);">Units per day vs. safe daily pace</span>
+        </div>
+        <div class="h-56">
+          <canvas id="dailyChart"></canvas>
+        </div>
+      </section>
+
+      <!-- Reading History -->
+      <section class="surface-card overflow-hidden rounded-2xl">
+        <div class="flex items-center justify-between border-b px-5 py-4" style="border-color: var(--border-warm);">
+          <h2 class="text-sm font-bold" style="color: var(--text-primary);">Reading History</h2>
+          <button id="exportCsvBtn" type="button" class="btn-secondary rounded-lg px-3 py-1.5 text-xs font-semibold">
+            Export CSV
+          </button>
         </div>
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs sm:text-sm">
-            <thead class="bg-slate-900/90 text-xs uppercase text-slate-400">
+          <table class="w-full text-left text-xs">
+            <thead style="background-color: var(--bg-soft); color: var(--text-secondary);">
               <tr>
-                <th class="px-4 py-3">Date</th>
-                <th class="px-4 py-3 text-right">Units (kWh)</th>
-                <th class="px-4 py-3">Source</th>
-                <th class="px-4 py-3">Status</th>
-                <th class="px-4 py-3">Notes</th>
+                <th class="px-5 py-3 font-semibold">Date</th>
+                <th class="px-5 py-3 text-right font-semibold">Meter Reading (kWh)</th>
+                <th class="px-5 py-3 text-right font-semibold">Daily Usage</th>
+                <th class="px-5 py-3 text-right font-semibold">Action</th>
               </tr>
             </thead>
-            <tbody id="meterHistoryBody" class="divide-y divide-slate-800/70"></tbody>
+            <tbody id="historyBody" class="divide-y" style="border-color: var(--border-warm);"></tbody>
           </table>
         </div>
-      </div>
-    </section>
+      </section>
+    </main>
+  </div>
 
-    <!-- ==================== VIEW 4: TARIFF CLIFF SIMULATOR ==================== -->
-    <section id="view-tariffs" class="hidden space-y-6">
-      <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div class="glass-card space-y-4 rounded-2xl p-5 lg:col-span-5">
-          <h3 class="text-base font-bold text-white">200-Unit Cliff Bill Simulator</h3>
-          <p class="text-xs text-slate-400">Slide across 200 units to see the exact Protected vs. Non-Protected jump—or edit your DISCO's per-unit rates below.</p>
-
-          <div>
-            <div class="mb-1.5 flex justify-between text-xs">
-              <span class="text-slate-300">Simulated Monthly Units</span>
-              <span id="simUnitsLabel" class="font-bold text-white">201 units</span>
-            </div>
-            <input id="simUnitsSlider" type="range" min="20" max="450" step="1" value="201" class="w-full cursor-pointer" />
-          </div>
-
-          <div class="grid grid-cols-2 gap-3">
-            <div class="rounded-xl bg-slate-900/90 p-3">
-              <p class="text-xs text-slate-400">Category</p>
-              <p id="simCategory" class="mt-1 text-base font-bold text-rose-400">Non-Protected</p>
-            </div>
-            <div class="rounded-xl bg-slate-900/90 p-3">
-              <p class="text-xs text-slate-400">Estimated Total Bill</p>
-              <p id="simTotalBill" class="mt-1 text-base font-bold text-white">Rs. 7,015</p>
-            </div>
-            <div class="rounded-xl bg-slate-900/90 p-3">
-              <p class="text-xs text-slate-400">Energy Charges</p>
-              <p id="simEnergy" class="mt-1 text-sm font-bold text-slate-200">Rs. 5,400</p>
-            </div>
-            <div class="rounded-xl bg-slate-900/90 p-3">
-              <p class="text-xs text-slate-400">Effective Rate</p>
-              <p id="simEffRate" class="mt-1 text-sm font-bold text-amber-300">Rs. 34.90/unit</p>
-            </div>
-          </div>
-
-          <!-- Editable Rates -->
-          <div class="border-t border-slate-800 pt-4">
-            <h4 class="mb-2.5 text-xs font-bold uppercase tracking-wider text-slate-400">Customize Slab Rates (PKR / Unit)</h4>
-            <div class="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <label for="rateP100" class="text-slate-400">Protected 1–100</label>
-                <input id="rateP100" type="number" step="0.1" value="11.69" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white" />
-              </div>
-              <div>
-                <label for="rateP200" class="text-slate-400">Protected 101–200</label>
-                <input id="rateP200" type="number" step="0.1" value="14.16" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white" />
-              </div>
-              <div>
-                <label for="rateNP200" class="text-slate-400">Non-Prot. 101–200</label>
-                <input id="rateNP200" type="number" step="0.1" value="30.07" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white" />
-              </div>
-              <div>
-                <label for="rateNP300" class="text-slate-400">Non-Prot. 201–300</label>
-                <input id="rateNP300" type="number" step="0.1" value="34.26" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white" />
-              </div>
-            </div>
-            <button id="applyTariffsBtn" type="button" class="mt-3 w-full rounded-lg bg-slate-800 py-2 text-xs font-semibold text-emerald-300 hover:bg-slate-700">
-              Apply Custom Rates
-            </button>
-          </div>
-        </div>
-
-        <div class="glass-card rounded-2xl p-5 lg:col-span-7">
-          <h3 class="text-base font-bold text-white">Pakistan Electricity Bill Curve (50 – 350 Units)</h3>
-          <p class="mb-4 text-xs text-slate-400">Notice the sharp vertical jump right at 201 units when Protected status is lost.</p>
-          <div class="relative h-80 w-full">
-            <canvas id="cliffChart"></canvas>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
+  <!-- Subtle Warm Toast -->
+  <div id="toast" class="fixed bottom-5 right-5 hidden rounded-xl px-4 py-2.5 text-xs font-semibold text-white shadow-lg" style="background-color: var(--text-primary);"></div>
 
   <script>
-    // ── Configuration & State ────────────────────────────────────────────────
-    const CITIES = {
-      "Rawalpindi": [33.5651, 73.0169],
-      "Islamabad": [33.6844, 73.0479],
-      "Gujar Khan": [33.2541, 73.3043],
-      "Lahore": [31.5204, 74.3587],
-      "Karachi": [24.8607, 67.0011],
-      "Multan": [30.1575, 71.5249],
-      "Faisalabad": [31.4504, 73.1350],
-      "Peshawar": [34.0151, 71.5249],
-      "Quetta": [30.1798, 66.9750]
-    };
-
-    const WMO_MAP = {
-      0: "Clear", 1: "Mostly Clear", 2: "Partly Cloudy", 3: "Overcast",
-      45: "Fog / Smog", 48: "Dense Fog", 51: "Light Drizzle", 53: "Drizzle",
-      61: "Light Rain", 63: "Rain", 65: "Heavy Rain", 80: "Showers",
-      81: "Rain Showers", 95: "Thunderstorm", 96: "Storm + Hail"
-    };
-
-    const APPLIANCE_ACTIONS = [
-      { id: "ac_2hr", title: "Cut Inverter AC by 1.5 hrs/day", detail: "Keep thermostat at 26–27°C with ceiling fan on", saveKwh: 1.75, icon: "wind" },
-      { id: "iron_batch", title: "Batch Electric Ironing", detail: "Iron once/twice weekly instead of daily (1.0 kWh/hr)", saveKwh: 0.70, icon: "shirt" },
-      { id: "motor_watch", title: "Prevent Water Motor Overflow", detail: "Cut 30 mins of wasted 1 HP pump runtime", saveKwh: 0.40, icon: "droplets" },
-      { id: "geyser_timer", title: "Turn Off Electric Geyser Early", detail: "Save 1 hr of standby heating in cool weather", saveKwh: 1.50, icon: "flame" },
-      { id: "cooler_swap", title: "Use Air Cooler Over Non-Inverter AC", detail: "2 hrs swap saves ~3.0 kWh/day", saveKwh: 1.40, icon: "fan" },
-      { id: "wash_full", title: "Run Full Washing Machine Loads", detail: "Avoid half-empty daily spin cycles", saveKwh: 0.35, icon: "sparkles" }
-    ];
-
-    const state = {
-      city: "Rawalpindi",
-      targetSlab: 200,
-      unitsUsed: 128,
-      daysLeft: 12,
-      baseLoad: 4.2,
-      activeActions: new Set(),
-      weatherSource: "loading",
-      weatherDays: [],
-      rates: { p100: 11.69, p200: 14.16, np100: 23.59, np200: 30.07, np300: 34.26, np400: 39.15 },
-      meterLogs: [
-        { date: offsetDate(-4), units: 6.1, source: "esp32_led", note: "Normal weekday" },
-        { date: offsetDate(-3), units: 6.4, source: "esp32_led", note: "Mild evening" },
-        { date: offsetDate(-2), units: 10.8, source: "esp32_led", note: "Heavy ironing + guests" },
-        { date: offsetDate(-1), units: 6.9, source: "manual_ui", note: "Evening meter check" }
-      ]
-    };
-
-    let forecastChart = null;
-    let weatherImpactChart = null;
-    let cliffChart = null;
-
-    function offsetDate(deltaDays) {
-      const d = new Date();
-      d.setDate(d.getDate() + deltaDays);
-      return d.toISOString().slice(0, 10);
-    }
+    let dashboardData = null;
+    let chartInstance = null;
+    let currentRotateDeg = 0;
 
     function showToast(msg) {
-      const el = document.getElementById("toast");
-      el.textContent = msg;
-      el.classList.remove("hidden");
-      el.classList.add("flex");
-      setTimeout(() => {
-        el.classList.add("hidden");
-        el.classList.remove("flex");
-      }, 2800);
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.classList.remove("hidden");
+      setTimeout(() => t.classList.add("hidden"), 2800);
     }
 
-    function heatIndexC(tempC, hum) {
-      if (tempC < 27) return tempC;
-      const tf = tempC * 9 / 5 + 32;
-      const rh = Math.max(0, Math.min(100, hum));
-      const hi = -42.379 + 2.04901523 * tf + 10.14333127 * rh - 0.22475541 * tf * rh
-        - 0.00683783 * tf * tf - 0.05481717 * rh * rh + 0.00122874 * tf * tf * rh
-        + 0.00085282 * tf * rh * rh - 0.00000199 * tf * tf * rh * rh;
-      return Number(((hi - 32) * 5 / 9).toFixed(1));
+    function formatShortDate(isoDate) {
+      if (!isoDate) return "";
+      const d = new Date(isoDate + "T00:00:00");
+      if (isNaN(d)) return isoDate;
+      return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
     }
 
-    // ── Pakistan Slab-Cliff Bill Engine ──────────────────────────────────────
-    function calculateBill(units) {
-      const u = Math.max(0, Number(units));
-      const isProtected = u <= 200;
-      const r = state.rates;
-      let energy = 0;
+    function renderChart(readings, safeCap) {
+      const ctx = document.getElementById("dailyChart").getContext("2d");
+      const chrono = [...readings].reverse();
+      const labels = chrono.map(r => formatShortDate(r.reading_date));
+      const values = chrono.map(r => r.daily_kwh);
+      const capLine = chrono.map(() => safeCap);
 
-      if (isProtected) {
-        const s1 = Math.min(u, 100);
-        const s2 = Math.max(0, u - 100);
-        energy = s1 * r.p100 + s2 * r.p200;
-      } else {
-        const s1 = Math.min(u, 100);
-        const s2 = Math.min(Math.max(0, u - 100), 100);
-        const s3 = Math.min(Math.max(0, u - 200), 100);
-        const s4 = Math.max(0, u - 300);
-        energy = s1 * r.np100 + s2 * r.np200 + s3 * r.np300 + s4 * r.np400;
-      }
-
-      const fixed = isProtected ? 200 : (u <= 300 ? 400 : 675);
-      const fca = u * 1.5;
-      const duty = energy * 0.015;
-      const gst = (energy + fixed + fca + duty) * 0.18;
-      const total = energy + fixed + fca + duty + gst + 35;
-
-      return {
-        category: isProtected ? "Protected" : "Non-Protected",
-        energy: Math.round(energy),
-        total: Math.round(total),
-        effRate: u > 0 ? (total / u) : 0
-      };
-    }
-
-    // ── Live Open-Meteo Weather API + Offline Seasonal Fallback ──────────────
-    function buildSeasonalFallback(city, days = 16) {
-      const month = new Date().getMonth() + 1;
-      const normals = {
-        1: [18, 5, 65], 2: [21, 7, 62], 3: [27, 12, 55], 4: [33, 18, 44],
-        5: [38, 23, 36], 6: [41, 26, 42], 7: [36, 25, 68], 8: [35, 24, 72],
-        9: [34, 22, 62], 10: [31, 16, 52], 11: [25, 10, 58], 12: [20, 6, 65]
-      };
-      const [tmaxB, tminB, humB] = normals[month] || [30, 18, 55];
-      const off = city === "Karachi" ? [2, 5, 14] : (city === "Multan" ? [3, 2, -6] : (city === "Quetta" ? [-5, -5, -10] : [0, 0, 0]));
-      const out = [];
-      for (let i = 0; i < days; i++) {
-        const dStr = offsetDate(i);
-        const wave = Math.sin(i * 0.7) * 2.2;
-        const tmax = Number((tmaxB + off[0] + wave).toFixed(1));
-        const tmin = Number((tminB + off[1] + wave * 0.6).toFixed(1));
-        const hum = Math.round(Math.max(20, Math.min(92, humB + off[2] - wave * 2)));
-        const wtype = tmax >= 40 ? "Heatwave" : (hum >= 75 ? "Rain" : "Clear");
-        out.push({ date: dStr, tmax, tmin, hum, precip: wtype === "Rain" ? 6 : 0, weather: wtype, feels: heatIndexC(tmax, hum) });
-      }
-      return out;
-    }
-
-    async function loadWeather(city) {
-      const pill = document.getElementById("weatherPillText");
-      pill.textContent = "Fetching live weather...";
-      const [lat, lon] = CITIES[city] || CITIES["Rawalpindi"];
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,relative_humidity_2m_mean,precipitation_sum&timezone=Asia%2FKarachi&forecast_days=16`;
-      try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error("Weather API status " + res.status);
-        const data = await res.json();
-        const daily = data.daily;
-        const days = daily.time.map((dStr, i) => {
-          const tmax = Number(daily.temperature_2m_max[i].toFixed(1));
-          const tmin = Number(daily.temperature_2m_min[i].toFixed(1));
-          const hum = Math.round(daily.relative_humidity_2m_mean[i] ?? 55);
-          const precip = Number((daily.precipitation_sum[i] ?? 0).toFixed(1));
-          const code = daily.weather_code[i];
-          const weather = (tmax >= 40 && code <= 2) ? "Heatwave" : (WMO_MAP[code] || "Partly Cloudy");
-          return { date: dStr, tmax, tmin, hum, precip, weather, feels: heatIndexC(tmax, hum) };
-        });
-        state.weatherDays = days;
-        state.weatherSource = "Live Open-Meteo";
-      } catch (err) {
-        state.weatherDays = buildSeasonalFallback(city, 16);
-        state.weatherSource = "Seasonal Fallback";
-      }
-      renderAll();
-    }
-
-    // ── Weather-Aware Pure ML Prediction Model (Browser Twin of LightGBM) ───
-    function predictRemainingDays() {
-      const cut = getActiveDailyCut();
-      const needed = state.daysLeft;
-      const source = state.weatherDays.length ? state.weatherDays : buildSeasonalFallback(state.city, 16);
-      const preds = [];
-      let prev = state.meterLogs.length ? state.meterLogs[state.meterLogs.length - 1].units : state.baseLoad + 1.5;
-
-      for (let i = 0; i < needed; i++) {
-        const w = source[i % source.length];
-        const dateObj = new Date(offsetDate(i) + "T12:00:00");
-        const isWeekend = (dateObj.getDay() === 0 || dateObj.getDay() === 6) ? 1 : 0;
-        const meanT = (w.tmax + w.tmin) / 2;
-        const cdd = Math.max(0, meanT - 24);
-        const hdd = Math.max(0, 15 - meanT);
-        const rainRelief = (w.precip > 1 || /Rain|Storm|Shower/i.test(w.weather)) && w.tmax > 28 ? -0.45 : 0;
-
-        const raw = state.baseLoad + 0.42 * cdd + 0.14 * Math.max(0, w.feels - 34) + 0.24 * hdd + rainRelief + 0.9 * isWeekend;
-        const p50 = Math.max(1.2, Number((0.25 * prev + 0.75 * raw - cut).toFixed(2)));
-        const spread = Number((0.55 + 0.08 * p50).toFixed(2));
-        const p10 = Math.max(0.9, Number((p50 - spread).toFixed(2)));
-        const p90 = Number((p50 + spread * 1.15).toFixed(2));
-        prev = p50;
-        preds.push({ ...w, date: offsetDate(i), p10, p50, p90 });
-      }
-      return preds;
-    }
-
-    function getActiveDailyCut() {
-      let sum = 0;
-      APPLIANCE_ACTIONS.forEach(a => { if (state.activeActions.has(a.id)) sum += a.saveKwh; });
-      return Number(sum.toFixed(2));
-    }
-
-    function erfApprox(x) {
-      const sign = x >= 0 ? 1 : -1;
-      const ax = Math.abs(x);
-      const t = 1 / (1 + 0.3275911 * ax);
-      const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
-      return sign * y;
-    }
-
-    // ── Render Functions ─────────────────────────────────────────────────────
-    function renderAll() {
-      const preds = predictRemainingDays();
-      const remP10 = preds.reduce((s, d) => s + d.p10, 0);
-      const remP50 = preds.reduce((s, d) => s + d.p50, 0);
-      const remP90 = preds.reduce((s, d) => s + d.p90, 0);
-
-      const totalP10 = Number((state.unitsUsed + remP10).toFixed(1));
-      const totalP50 = Number((state.unitsUsed + remP50).toFixed(1));
-      const totalP90 = Number((state.unitsUsed + remP90).toFixed(1));
-
-      const safeCap = Math.max(0, state.targetSlab - 2 - state.unitsUsed) / Math.max(1, state.daysLeft);
-      const avgBurn = remP50 / Math.max(1, state.daysLeft);
-      const sigma = Math.max(1.2, (totalP90 - totalP10) / 2.563);
-      const z = (state.targetSlab - totalP50) / sigma;
-      const riskPct = Math.round(Math.max(0, Math.min(100, 0.5 * (1 - erfApprox(z / Math.SQRT2)) * 100)));
-
-      const billPred = calculateBill(totalP50);
-      const billSafe = calculateBill(Math.min(totalP50, state.targetSlab - 2));
-      const savings = Math.max(0, billPred.total - billSafe.total);
-
-      // Weather pill
-      if (state.weatherDays.length) {
-        const todayW = state.weatherDays[0];
-        document.getElementById("weatherPillText").textContent = `${todayW.tmax}°C · ${todayW.weather} (${state.weatherSource})`;
-      }
-
-      // Status Banner
-      const banner = document.getElementById("statusBanner");
-      const badge = document.getElementById("statusBadge");
-      const iconWrap = document.getElementById("statusIconWrap");
-      const headline = document.getElementById("statusHeadline");
-      const subtext = document.getElementById("statusSubtext");
-      const usageTag = document.getElementById("usageLevelTag");
-
-      let mode = "SAFE";
-      if (state.unitsUsed > state.targetSlab) mode = "CROSSED";
-      else if (totalP50 > state.targetSlab || riskPct >= 55) mode = "DANGER";
-      else if (totalP50 >= state.targetSlab - 15 || riskPct >= 25) mode = "CAUTION";
-
-      const styles = {
-        SAFE: {
-          banner: "border-emerald-500/35 bg-emerald-500/10",
-          badge: "bg-emerald-500 text-slate-950",
-          iconWrap: "bg-emerald-500/20 text-emerald-300",
-          label: "SAFE MODE",
-          usage: "Recommended: NORMAL Usage",
-          h: `On track to stay safely under ${state.targetSlab} units (${totalP50} kWh projected).`,
-          s: `You can comfortably use up to ${safeCap.toFixed(1)} kWh/day for the next ${state.daysLeft} days.`
-        },
-        CAUTION: {
-          banner: "border-amber-500/40 bg-amber-500/10",
-          badge: "bg-amber-400 text-slate-950",
-          iconWrap: "bg-amber-500/20 text-amber-300",
-          label: "CAUTION MODE",
-          usage: "Recommended: MODERATE Usage",
-          h: `Close to the ${state.targetSlab}-unit limit (${totalP50} kWh projected).`,
-          s: `Trim ~${Math.max(0.5, avgBurn - safeCap).toFixed(1)} kWh/day using the appliance checklist below to stay safe.`
-        },
-        DANGER: {
-          banner: "border-rose-500/45 bg-rose-500/12",
-          badge: "bg-rose-500 text-white",
-          iconWrap: "bg-rose-500/20 text-rose-300",
-          label: "SLAB DANGER",
-          usage: "Recommended: LOW Usage",
-          h: `High risk (${riskPct}%) of crossing ${state.targetSlab} units—cut daily load now!`,
-          s: `Cut from ${avgBurn.toFixed(1)} to ${safeCap.toFixed(1)} kWh/day to save Rs. ${savings.toLocaleString()} this month.`
-        },
-        CROSSED: {
-          banner: "border-purple-500/45 bg-purple-500/12",
-          badge: "bg-purple-500 text-white",
-          iconWrap: "bg-purple-500/20 text-purple-300",
-          label: "SLAB CROSSED",
-          usage: "Recommended: LOW Usage",
-          h: `Already above ${state.targetSlab} units—target staying under ${state.targetSlab + 100} units.`,
-          s: `Projected month-end bill: Rs. ${billPred.total.toLocaleString()} (Rs. ${billPred.effRate.toFixed(2)}/unit).`
-        }
-      }[mode];
-
-      banner.className = `flex flex-col justify-between gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center ${styles.banner}`;
-      badge.className = `rounded-full px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider ${styles.badge}`;
-      badge.textContent = styles.label;
-      iconWrap.className = `mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${styles.iconWrap}`;
-      usageTag.textContent = styles.usage;
-      headline.textContent = styles.h;
-      subtext.textContent = styles.s;
-      document.getElementById("bannerDailyCap").innerHTML = `${safeCap.toFixed(1)} <span class="text-sm font-medium text-slate-400">kWh/day</span>`;
-
-      // KPIs
-      document.getElementById("kpiUsed").textContent = `${state.unitsUsed.toFixed(1)} kWh`;
-      document.getElementById("kpiDaysLeft").textContent = `${state.daysLeft} days left in billing cycle`;
-      document.getElementById("kpiProjected").textContent = `${totalP50.toFixed(1)} kWh`;
-      document.getElementById("kpiRange").textContent = `P10–P90 band: ${totalP10.toFixed(0)} – ${totalP90.toFixed(0)} kWh`;
-      document.getElementById("kpiRisk").textContent = `${riskPct}%`;
-      document.getElementById("kpiBurn").textContent = `Expected burn: ${avgBurn.toFixed(1)} kWh/day`;
-      document.getElementById("kpiSavings").textContent = `Rs. ${savings.toLocaleString()}`;
-      document.getElementById("kpiEstBill").textContent = `Est. bill: Rs. ${billPred.total.toLocaleString()} (${billPred.category})`;
-
-      // Progress bar
-      const pct = Math.min(100, Math.round((state.unitsUsed / state.targetSlab) * 100));
-      document.getElementById("progressPctLabel").textContent = `${pct}% of ${state.targetSlab}`;
-      document.getElementById("progressBarFill").style.width = `${pct}%`;
-      document.getElementById("protectedWarning").classList.toggle("hidden", !(totalP50 > 200 && state.targetSlab === 200));
-
-      // Weather outlook badge
-      const maxT = Math.max(...preds.map(p => p.tmax));
-      const rainDays = preds.filter(p => /Rain|Storm|Shower/i.test(p.weather)).length;
-      document.getElementById("weatherOutlookBadge").textContent =
-        maxT >= 40 ? `Heatwave up to ${maxT}°C` : (maxT <= 18 ? `Cool stretch (${maxT}°C)` : `Up to ${maxT}°C · ${rainDays} rain day(s)`);
-
-      document.getElementById("activeCutTotal").textContent = getActiveDailyCut().toFixed(1);
-
-      renderApplianceCards();
-      renderForecastChart(preds, safeCap);
-      renderWeatherView(preds);
-      renderMeterHistory();
-      renderTariffSimulator();
-      if (window.lucide) lucide.createIcons();
-    }
-
-    function renderApplianceCards() {
-      const grid = document.getElementById("applianceGrid");
-      grid.innerHTML = APPLIANCE_ACTIONS.map(a => {
-        const checked = state.activeActions.has(a.id);
-        return `
-          <button type="button" data-action-id="${a.id}" class="appliance-toggle flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
-            checked
-              ? "border-emerald-400/60 bg-emerald-500/15"
-              : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
-          }">
-            <div class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-              checked ? "border-emerald-400 bg-emerald-400 text-slate-950" : "border-slate-600"
-            }">
-              ${checked ? "✓" : ""}
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between gap-2">
-                <p class="text-xs font-bold text-white sm:text-sm">${a.title}</p>
-                <span class="shrink-0 rounded-md bg-slate-950/80 px-2 py-0.5 text-xs font-semibold text-emerald-300">-${a.saveKwh.toFixed(1)} kWh</span>
-              </div>
-              <p class="mt-1 text-xs text-slate-400">${a.detail}</p>
-            </div>
-          </button>
-        `;
-      }).join("");
-    }
-
-    function renderForecastChart(preds, safeCap) {
-      const ctx = document.getElementById("forecastChart").getContext("2d");
-      const labels = preds.map(p => p.date.slice(5));
-      if (forecastChart) forecastChart.destroy();
-      forecastChart = new Chart(ctx, {
-        type: "line",
+      if (chartInstance) chartInstance.destroy();
+      chartInstance = new Chart(ctx, {
+        type: "bar",
         data: {
-          labels,
+          labels: labels.length ? labels : ["No readings yet"],
           datasets: [
-            { label: "P90 High", data: preds.map(p => p.p90), borderColor: "transparent", backgroundColor: "rgba(52, 211, 153, 0.14)", fill: "+1", pointRadius: 0 },
-            { label: "P10 Low", data: preds.map(p => p.p10), borderColor: "transparent", backgroundColor: "transparent", fill: false, pointRadius: 0 },
-            { label: "Predicted Units (P50)", data: preds.map(p => p.p50), borderColor: "#34d399", backgroundColor: "#34d399", borderWidth: 3, tension: 0.35, pointRadius: 3.5 },
-            { label: "Safe Daily Cap", data: preds.map(() => Number(safeCap.toFixed(2))), borderColor: "#fb7185", borderDash: [6, 5], borderWidth: 2, pointRadius: 0, fill: false }
+            {
+              label: "Daily Usage (kWh)",
+              data: values.length ? values : [0],
+              backgroundColor: "rgba(196, 93, 53, 0.82)",
+              hoverBackgroundColor: "#A84C29",
+              borderRadius: 6,
+              maxBarThickness: 38,
+            },
+            {
+              label: "Safe Daily Pace",
+              type: "line",
+              data: capLine.length ? capLine : [safeCap],
+              borderColor: "#2B6A53",
+              borderDash: [5, 5],
+              pointRadius: 0,
+              borderWidth: 2,
+            }
           ]
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
-            legend: { labels: { color: "#cbd5e1", boxWidth: 12, font: { size: 11 } } }
+            legend: {
+              labels: { color: "#5C564E", font: { family: "Plus Jakarta Sans", size: 11 } }
+            }
           },
           scales: {
-            x: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.08)" } },
-            y: { beginAtZero: true, ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.1)" }, title: { display: true, text: "kWh / day", color: "#94a3b8" } }
+            x: {
+              ticks: { color: "#8C8478", font: { size: 11 } },
+              grid: { display: false }
+            },
+            y: {
+              beginAtZero: true,
+              ticks: { color: "#8C8478", font: { size: 11 } },
+              grid: { color: "#EFEAE1" }
+            }
           }
         }
       });
     }
 
-    function renderWeatherView(preds) {
-      const body = document.getElementById("weatherTableBody");
-      body.innerHTML = preds.map(p => `
-        <tr class="hover:bg-slate-900/60">
-          <td class="px-4 py-2.5 font-medium text-white">${p.date}</td>
-          <td class="px-4 py-2.5 text-slate-300">${p.weather}</td>
-          <td class="px-4 py-2.5 text-right text-slate-200">${p.tmax}° / ${p.tmin}°C</td>
-          <td class="px-4 py-2.5 text-right text-slate-300">${p.hum}%</td>
-          <td class="px-4 py-2.5 text-right text-amber-300">${p.feels}°C</td>
-          <td class="px-4 py-2.5 text-right font-bold text-emerald-400">${p.p50} kWh</td>
-          <td class="px-4 py-2.5 text-right text-slate-400">${p.p10} – ${p.p90}</td>
-        </tr>
-      `).join("");
+    function renderDashboard(data) {
+      dashboardData = data;
+      const setupView = document.getElementById("setupView");
+      const dashView = document.getElementById("dashboardView");
+      const settingsBtn = document.getElementById("toggleSettingsBtn");
 
-      const ctx = document.getElementById("weatherImpactChart").getContext("2d");
-      if (weatherImpactChart) weatherImpactChart.destroy();
-      weatherImpactChart = new Chart(ctx, {
-        type: "bar",
-        data: {
-          labels: preds.map(p => p.date.slice(5)),
-          datasets: [
-            { type: "bar", label: "Predicted Units (kWh)", data: preds.map(p => p.p50), backgroundColor: "rgba(16, 185, 129, 0.55)", borderRadius: 6, yAxisID: "y" },
-            { type: "line", label: "Max Temp (°C)", data: preds.map(p => p.tmax), borderColor: "#f59e0b", backgroundColor: "#f59e0b", borderWidth: 2.5, tension: 0.35, yAxisID: "y1" }
-          ]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { labels: { color: "#cbd5e1" } } },
-          scales: {
-            x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
-            y: { position: "left", beginAtZero: true, ticks: { color: "#34d399" }, grid: { color: "rgba(148,163,184,0.08)" }, title: { display: true, text: "kWh", color: "#34d399" } },
-            y1: { position: "right", ticks: { color: "#f59e0b" }, grid: { drawOnChartArea: false }, title: { display: true, text: "°C", color: "#f59e0b" } }
-          }
-        }
-      });
-    }
-
-    function renderMeterHistory() {
-      const avg = state.meterLogs.reduce((s, r) => s + r.units, 0) / Math.max(1, state.meterLogs.length);
-      const body = document.getElementById("meterHistoryBody");
-      body.innerHTML = [...state.meterLogs].reverse().map(r => {
-        const isSpike = r.units > avg * 1.35;
-        return `
-          <tr class="hover:bg-slate-900/60">
-            <td class="px-4 py-2.5 font-medium text-white">${r.date}</td>
-            <td class="px-4 py-2.5 text-right font-bold text-slate-100">${r.units.toFixed(1)}</td>
-            <td class="px-4 py-2.5 text-slate-400">${r.source}</td>
-            <td class="px-4 py-2.5">
-              <span class="rounded-full px-2 py-0.5 text-xs font-semibold ${isSpike ? "bg-rose-500/20 text-rose-300" : "bg-emerald-500/15 text-emerald-300"}">
-                ${isSpike ? "Waste Spike" : "Normal"}
-              </span>
-            </td>
-            <td class="px-4 py-2.5 text-slate-400">${r.note || "—"}</td>
-          </tr>
-        `;
-      }).join("");
-    }
-
-    function renderTariffSimulator() {
-      const simU = Number(document.getElementById("simUnitsSlider").value);
-      document.getElementById("simUnitsLabel").textContent = `${simU} units`;
-      const b = calculateBill(simU);
-      document.getElementById("simCategory").textContent = b.category;
-      document.getElementById("simCategory").className = `mt-1 text-base font-bold ${b.category === "Protected" ? "text-emerald-400" : "text-rose-400"}`;
-      document.getElementById("simTotalBill").textContent = `Rs. ${b.total.toLocaleString()}`;
-      document.getElementById("simEnergy").textContent = `Rs. ${b.energy.toLocaleString()}`;
-      document.getElementById("simEffRate").textContent = `Rs. ${b.effRate.toFixed(2)}/unit`;
-
-      const xs = [];
-      const ys = [];
-      for (let u = 50; u <= 350; u += 5) {
-        xs.push(u);
-        ys.push(calculateBill(u).total);
+      if (!data.is_configured) {
+        setupView.classList.remove("hidden");
+        dashView.classList.add("hidden");
+        settingsBtn.classList.add("hidden");
+        return;
       }
-      const ctx = document.getElementById("cliffChart").getContext("2d");
-      if (cliffChart) cliffChart.destroy();
-      cliffChart = new Chart(ctx, {
-        type: "line",
-        data: {
-          labels: xs,
-          datasets: [{
-            label: "Estimated Bill (PKR)",
-            data: ys,
-            borderColor: "#fb7185",
-            backgroundColor: "rgba(251, 113, 133, 0.14)",
-            borderWidth: 3,
-            fill: true,
-            pointRadius: xs.map(u => (u === 200 || u === 205) ? 5 : 0)
-          }]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { labels: { color: "#cbd5e1" } } },
-          scales: {
-            x: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.08)" }, title: { display: true, text: "Monthly Units (kWh)", color: "#94a3b8" } },
-            y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.08)" }, title: { display: true, text: "Total Bill (PKR)", color: "#94a3b8" } }
-          }
-        }
-      });
-    }
 
-    // ── Event Listeners ──────────────────────────────────────────────────────
-    document.querySelectorAll(".tab-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const tab = btn.dataset.tab;
-        document.querySelectorAll(".tab-btn").forEach(b => b.dataset.active = (b.dataset.tab === tab ? "true" : "false"));
-        ["overview", "weather", "meter", "tariffs"].forEach(v => {
-          document.getElementById(`view-${v}`).classList.toggle("hidden", v !== tab);
-        });
-      });
-    });
+      setupView.classList.add("hidden");
+      dashView.classList.remove("hidden");
+      settingsBtn.classList.remove("hidden");
 
-    document.getElementById("citySelect").addEventListener("change", e => {
-      state.city = e.target.value;
-      loadWeather(state.city);
-    });
+      const s = data.summary;
+      const p = data.profile;
+      const w = data.weather || {};
+      const f = data.forecast || {};
 
-    document.getElementById("targetSlabSelect").addEventListener("change", e => {
-      state.targetSlab = Number(e.target.value);
-      renderAll();
-    });
+      // Sync Settings inputs
+      document.getElementById("editStartKwh").value = p.cycle_start_kwh;
+      document.getElementById("editStartDate").value = p.cycle_start_date || "";
+      document.getElementById("editLimit").value = p.target_slab_units;
+      document.getElementById("editCity").value = p.city;
 
-    document.getElementById("sliderUsed").addEventListener("input", e => {
-      state.unitsUsed = Number(e.target.value);
-      document.getElementById("sliderUsedLabel").textContent = `${state.unitsUsed} kWh`;
-      renderAll();
-    });
+      // 4 Essential KPIs
+      document.getElementById("kpiUsed").textContent = `${s.units_used.toFixed(1)}`;
+      document.getElementById("kpiLimitSub").textContent = `of ${s.target_slab} unit limit`;
 
-    document.getElementById("sliderDays").addEventListener("input", e => {
-      state.daysLeft = Number(e.target.value);
-      document.getElementById("sliderDaysLabel").textContent = `${state.daysLeft} days`;
-      renderAll();
-    });
+      const pct = Math.min(100, Math.round((s.units_used / Math.max(1, s.target_slab)) * 100));
+      const bar = document.getElementById("kpiProgressBar");
+      bar.style.width = `${pct}%`;
+      bar.style.backgroundColor = s.status_mode === "DANGER" ? "#B8383B" : s.status_mode === "CAUTION" ? "#B4690E" : "#2B6A53";
 
-    document.getElementById("sliderBase").addEventListener("input", e => {
-      state.baseLoad = Number(e.target.value);
-      document.getElementById("sliderBaseLabel").textContent = `${state.baseLoad.toFixed(1)} kWh/day`;
-      renderAll();
-    });
+      const leftEl = document.getElementById("kpiLeft");
+      leftEl.textContent = `${s.remaining_units.toFixed(1)}`;
+      leftEl.style.color = s.status_mode === "DANGER" ? "#B8383B" : s.status_mode === "CAUTION" ? "#B4690E" : "#2B6A53";
+      document.getElementById("kpiSafePace").textContent = `Safe pace: ${s.safe_daily_cap.toFixed(1)} units/day`;
 
-    document.getElementById("resetControlsBtn").addEventListener("click", () => {
-      state.unitsUsed = 128; state.daysLeft = 12; state.baseLoad = 4.2; state.activeActions.clear();
-      document.getElementById("sliderUsed").value = 128;
-      document.getElementById("sliderDays").value = 12;
-      document.getElementById("sliderBase").value = 4.2;
-      document.getElementById("sliderUsedLabel").textContent = "128 kWh";
-      document.getElementById("sliderDaysLabel").textContent = "12 days";
-      document.getElementById("sliderBaseLabel").textContent = "4.2 kWh/day";
-      renderAll();
-      showToast("Reset scenario to defaults");
-    });
+      document.getElementById("kpiAvg").textContent = `${s.daily_avg.toFixed(1)}`;
+      document.getElementById("kpiLatestSub").textContent = data.readings.length
+        ? `kWh/day · Meter: ${s.latest_kwh.toFixed(1)}`
+        : `kWh/day · Start: ${s.cycle_start_kwh.toFixed(1)}`;
 
-    document.getElementById("applianceGrid").addEventListener("click", e => {
-      const btn = e.target.closest(".appliance-toggle");
-      if (!btn) return;
-      const id = btn.dataset.actionId;
-      if (state.activeActions.has(id)) state.activeActions.delete(id);
-      else state.activeActions.add(id);
-      renderAll();
-    });
+      document.getElementById("kpiDaysLeft").textContent = `${s.days_left} days`;
+      document.getElementById("kpiCycleDateSub").textContent = p.cycle_start_date
+        ? `Started ${formatShortDate(p.cycle_start_date)}`
+        : "in current cycle";
 
-    document.getElementById("refreshWeatherBtn").addEventListener("click", () => {
-      loadWeather(state.city);
-      showToast(`Refreshed weather for ${state.city}`);
-    });
-
-    document.getElementById("meterLogForm").addEventListener("submit", e => {
-      e.preventDefault();
-      const d = document.getElementById("logDate").value;
-      const u = Number(document.getElementById("logUnits").value);
-      const note = document.getElementById("logNote").value.trim();
-      state.meterLogs.push({ date: d, units: u, source: "manual_ui", note });
-      state.unitsUsed = Number((state.unitsUsed + u).toFixed(1));
-      document.getElementById("sliderUsed").value = Math.min(320, Math.round(state.unitsUsed));
-      document.getElementById("sliderUsedLabel").textContent = `${state.unitsUsed} kWh`;
-      document.getElementById("logNote").value = "";
-      renderAll();
-      showToast(`Logged ${u} kWh — forecast updated!`);
-    });
-
-    document.getElementById("exportCsvBtn").addEventListener("click", () => {
-      const csv = "date,units_kwh,source,note\n" + state.meterLogs.map(r => `${r.date},${r.units},${r.source},"${r.note}"`).join("\n");
-      const blob = new Blob([csv], { type: "text/csv" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "slabguard_meter_logs.csv";
-      a.click();
-      showToast("Exported meter logs as CSV");
-    });
-
-    document.getElementById("copyEspBtn").addEventListener("click", () => {
-      const text = document.getElementById("espSnippet").textContent;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => showToast("Copied ESP32 endpoint snippet")).catch(() => fallbackCopy(text));
+      // Weather & Bill Forecast
+      if (w.temp_c !== null && w.temp_c !== undefined) {
+        document.getElementById("weatherMain").textContent = `${w.city} · ${Math.round(w.temp_c)}°C`;
+        document.getElementById("weatherSub").textContent = `${w.condition} · Next days ${Math.round(w.range_low_c)}°–${Math.round(w.range_high_c)}°C`;
       } else {
-        fallbackCopy(text);
+        document.getElementById("weatherMain").textContent = `${w.city || p.city}`;
+        document.getElementById("weatherSub").textContent = "Weather forecast unavailable";
+      }
+
+      if (f.has_projection) {
+        document.getElementById("forecastUnits").textContent = `~${Math.round(f.projected_units)} units`;
+        document.getElementById("forecastCategory").textContent = `${f.slab_category} slab pace`;
+        document.getElementById("forecastBill").textContent = `Rs. ${Number(f.estimated_bill_pkr).toLocaleString()}`;
+        document.getElementById("forecastBillSub").textContent = f.slab_category === "Protected"
+          ? "Protected domestic tariff"
+          : "Non-Protected tariff";
+      } else {
+        document.getElementById("forecastUnits").textContent = "Awaiting reading";
+        document.getElementById("forecastCategory").textContent = "Log 1st reading to forecast";
+        document.getElementById("forecastBill").textContent = "—";
+        document.getElementById("forecastBillSub").textContent = "Calculated after first log";
+      }
+
+      const tipBox = document.getElementById("weatherTipBox");
+      if (f.cliff_warning) {
+        tipBox.style.backgroundColor = "var(--amber-bg)";
+        tipBox.style.color = "#7C4A08";
+        tipBox.textContent = `${f.cliff_warning} ${f.weather_tip}`;
+      } else {
+        tipBox.style.backgroundColor = "var(--bg-soft)";
+        tipBox.style.color = "var(--text-secondary)";
+        tipBox.textContent = f.weather_tip || "";
+      }
+
+      // History Table (4 clean columns)
+      const tbody = document.getElementById("historyBody");
+      if (!data.readings.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="px-5 py-8 text-center" style="color: var(--text-muted);">No readings logged yet. Upload your first meter photo above.</td></tr>`;
+      } else {
+        tbody.innerHTML = data.readings.map(r => `
+          <tr class="hover:bg-[#FAF7F2]">
+            <td class="px-5 py-3 font-medium" style="color: var(--text-primary);">${formatShortDate(r.reading_date)}</td>
+            <td class="px-5 py-3 text-right font-semibold tabular" style="color: var(--text-primary);">${r.cumulative_kwh.toFixed(2)}</td>
+            <td class="px-5 py-3 text-right font-semibold tabular" style="color: var(--sage);">+${r.daily_kwh.toFixed(2)} kWh</td>
+            <td class="px-5 py-3 text-right">
+              <button onclick="deleteReading(${r.id})" class="text-xs font-medium hover:underline" style="color: var(--text-muted);">Remove</button>
+            </td>
+          </tr>
+        `).join("");
+      }
+
+      renderChart(data.readings, s.safe_daily_cap);
+    }
+
+    async function fetchDashboard() {
+      const res = await fetch("/api/dashboard");
+      const data = await res.json();
+      renderDashboard(data);
+    }
+
+    async function saveManualReading(val, source = "manual_ui") {
+      await fetch("/api/reading", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cumulative_kwh: Number(val), source, notes: "" })
+      });
+      showToast(`Saved ${val} kWh`);
+      document.getElementById("resultBox").classList.add("hidden");
+      await fetchDashboard();
+    }
+
+    async function deleteReading(id) {
+      await fetch(`/api/reading/${id}`, { method: "DELETE" });
+      showToast("Reading removed");
+      fetchDashboard();
+    }
+
+    // First-Time Onboarding Submit (clears any stale readings so new user starts at 0)
+    document.getElementById("setupForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cycle_start_kwh: Number(document.getElementById("setupStartKwh").value),
+          cycle_start_date: document.getElementById("setupStartDate").value,
+          target_slab_units: Number(document.getElementById("setupLimit").value),
+          city: document.getElementById("setupCity").value,
+          reset_readings: true,
+        })
+      });
+      showToast("Billing cycle saved");
+      fetchDashboard();
+    });
+
+    // Settings Toggle, Save, Reset
+    document.getElementById("toggleSettingsBtn").addEventListener("click", () => {
+      document.getElementById("settingsPanel").classList.toggle("hidden");
+    });
+    document.getElementById("cancelSettingsBtn").addEventListener("click", () => {
+      document.getElementById("settingsPanel").classList.add("hidden");
+    });
+    document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
+      await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cycle_start_kwh: Number(document.getElementById("editStartKwh").value),
+          cycle_start_date: document.getElementById("editStartDate").value,
+          target_slab_units: Number(document.getElementById("editLimit").value),
+          city: document.getElementById("editCity").value,
+          reset_readings: false,
+        })
+      });
+      document.getElementById("settingsPanel").classList.add("hidden");
+      showToast("Settings updated");
+      fetchDashboard();
+    });
+    document.getElementById("resetCycleBtn").addEventListener("click", async () => {
+      if (!confirm("Start a new billing cycle? This clears your saved readings so you can enter your new bill.")) return;
+      await fetch("/api/reset", { method: "POST" });
+      document.getElementById("settingsPanel").classList.add("hidden");
+      showToast("Cycle reset");
+      fetchDashboard();
+    });
+
+    // Rotate 90°
+    document.getElementById("rotateBtn").addEventListener("click", () => {
+      currentRotateDeg = (currentRotateDeg + 90) % 360;
+      document.getElementById("rotateDegLabel").textContent = `${currentRotateDeg}°`;
+      document.getElementById("origImg").style.transform = `rotate(${currentRotateDeg}deg)`;
+    });
+
+    // File Selection Preview
+    const mediaInput = document.getElementById("mediaInput");
+    mediaInput.addEventListener("change", () => {
+      currentRotateDeg = 0;
+      document.getElementById("rotateDegLabel").textContent = "0°";
+      document.getElementById("origImg").style.transform = "rotate(0deg)";
+      const f = mediaInput.files && mediaInput.files[0];
+      if (!f) return;
+
+      document.getElementById("fileNameLabel").textContent = f.name;
+      document.getElementById("previewGrid").classList.remove("hidden");
+      document.getElementById("previewGrid").classList.add("grid");
+      document.getElementById("resultBox").classList.add("hidden");
+
+      const origImg = document.getElementById("origImg");
+      const origVideo = document.getElementById("origVideo");
+      const rotateBtn = document.getElementById("rotateBtn");
+      const url = URL.createObjectURL(f);
+
+      if (f.type.startsWith("video/") || /\.(mp4|mov|avi|mkv|webm|m4v)$/i.test(f.name)) {
+        origImg.classList.add("hidden");
+        rotateBtn.classList.add("hidden");
+        origVideo.src = url;
+        origVideo.classList.remove("hidden");
+      } else {
+        origVideo.classList.add("hidden");
+        origImg.src = url;
+        origImg.classList.remove("hidden");
+        rotateBtn.classList.remove("hidden");
+      }
+
+      document.getElementById("enhancedImg").classList.add("hidden");
+      document.getElementById("enhancedPlaceholder").classList.remove("hidden");
+    });
+
+    // Upload & Read Meter
+    document.getElementById("scanBtn").addEventListener("click", async () => {
+      const f = mediaInput.files && mediaInput.files[0];
+      if (!f) { showToast("Please choose a meter photo first"); return; }
+
+      const btn = document.getElementById("scanBtn");
+      const resultBox = document.getElementById("resultBox");
+      btn.disabled = true;
+      btn.textContent = "Reading...";
+      resultBox.classList.add("hidden");
+
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const savedKey = (localStorage.getItem("slabguard_gemini_key") || "").trim();
+        const headers = savedKey ? { "X-Gemini-Key": savedKey } : {};
+
+        const res = await fetch(`/api/reading/photo?auto_save=true&rotate_deg=${currentRotateDeg}`, {
+          method: "POST",
+          headers,
+          body: fd
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Unable to read photo");
+
+        if (data.enhanced_image_b64) {
+          const enh = document.getElementById("enhancedImg");
+          enh.src = `data:image/jpeg;base64,${data.enhanced_image_b64}`;
+          enh.classList.remove("hidden");
+          document.getElementById("enhancedPlaceholder").classList.add("hidden");
+        }
+
+        if (data.detected_kwh !== null && data.detected_kwh !== undefined) {
+          if (data.needs_confirmation) {
+            document.getElementById("manualKwhInput").value = data.detected_kwh;
+            resultBox.style.backgroundColor = "var(--amber-bg)";
+            resultBox.style.border = "1px solid #EED09D";
+            resultBox.style.color = "#7C4A08";
+            resultBox.innerHTML = `
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="font-semibold">Please confirm reading: ${data.detected_kwh} kWh</p>
+                <button type="button" onclick="saveManualReading(${data.detected_kwh}, 'confirmed_photo')"
+                  class="rounded-lg bg-[#B4690E] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">
+                  Save Anyway
+                </button>
+              </div>
+              <p class="mt-1 text-xs opacity-90">${data.warning_note}</p>
+            `;
+            resultBox.classList.remove("hidden");
+          } else {
+            resultBox.style.backgroundColor = "var(--sage-bg)";
+            resultBox.style.border = "1px solid #C5E0D4";
+            resultBox.style.color = "#1F4F3E";
+            resultBox.innerHTML = `
+              <p class="font-semibold">Reading saved: ${data.detected_kwh} kWh</p>
+              <p class="mt-0.5 text-xs opacity-90">Daily usage logged: +${data.daily_delta_kwh ?? 0} kWh · Total this cycle: ${data.cycle_units_used ?? 0} kWh</p>
+            `;
+            resultBox.classList.remove("hidden");
+            showToast(`Saved ${data.detected_kwh} kWh`);
+            await fetchDashboard();
+          }
+        } else {
+          resultBox.style.backgroundColor = "var(--amber-bg)";
+          resultBox.style.border = "1px solid #EED09D";
+          resultBox.style.color = "#7C4A08";
+          resultBox.innerHTML = `<p class="font-semibold">Could not read digits automatically.</p><p class="mt-0.5 text-xs opacity-90">${data.validation_note || "Check the enhanced photo below, rotate if sideways, or enter the reading manually."}</p>`;
+          resultBox.classList.remove("hidden");
+        }
+      } catch (err) {
+        resultBox.style.backgroundColor = "var(--danger-bg)";
+        resultBox.style.border = "1px solid #F2C5C6";
+        resultBox.style.color = "#8E2629";
+        resultBox.innerHTML = `<p class="font-semibold">Could not process photo</p><p class="mt-0.5 text-xs opacity-90">${err.message}</p>`;
+        resultBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Read Meter";
       }
     });
 
-    function fallbackCopy(text) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      showToast("Copied ESP32 endpoint snippet");
-    }
-
-    document.getElementById("simUnitsSlider").addEventListener("input", renderTariffSimulator);
-
-    document.getElementById("applyTariffsBtn").addEventListener("click", () => {
-      state.rates.p100 = Number(document.getElementById("rateP100").value) || 11.69;
-      state.rates.p200 = Number(document.getElementById("rateP200").value) || 14.16;
-      state.rates.np200 = Number(document.getElementById("rateNP200").value) || 30.07;
-      state.rates.np300 = Number(document.getElementById("rateNP300").value) || 34.26;
-      renderAll();
-      showToast("Updated slab rates & recalculated bills!");
+    // Manual Entry
+    document.getElementById("manualForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      const input = document.getElementById("manualKwhInput");
+      const val = Number(input.value);
+      if (!val || val <= 0) return;
+      await saveManualReading(val, "manual_ui");
+      input.value = "";
     });
 
+    // Export CSV
+    document.getElementById("exportCsvBtn").addEventListener("click", () => {
+      if (!dashboardData || !dashboardData.readings.length) return;
+      const csv = "date,cumulative_kwh,daily_kwh\n" +
+        dashboardData.readings.map(r => `${r.reading_date},${r.cumulative_kwh},${r.daily_kwh}`).join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      a.download = "electricity_readings.csv";
+      a.click();
+    });
 
-    // Photo Upload -> FastAPI /api/reading/photo
-    const photoInput = document.getElementById("photoFileInput");
-    const photoPreview = document.getElementById("photoPreviewImg");
-    const photoPlaceholder = document.getElementById("photoPreviewPlaceholder");
-    const photoStatus = document.getElementById("photoStatusMsg");
-    const photoResultBox = document.getElementById("photoResultBox");
-
-    const photoPreviewVideo = document.getElementById("photoPreviewVideo");
-    if (photoInput) {
-      photoInput.addEventListener("change", () => {
-        const f = photoInput.files && photoInput.files[0];
-        if (!f) return;
-        const url = URL.createObjectURL(f);
-        if (f.type.startsWith("video/") || /\.(mp4|mov|avi|mkv|webm|m4v)$/i.test(f.name)) {
-          photoPreview.classList.add("hidden");
-          photoPreviewVideo.src = url;
-          photoPreviewVideo.classList.remove("hidden");
-        } else {
-          photoPreviewVideo.classList.add("hidden");
-          photoPreview.src = url;
-          photoPreview.classList.remove("hidden");
-        }
-        photoPlaceholder.classList.add("hidden");
-        photoStatus.textContent = `Selected: ${f.name}`;
-      });
-    }
-
-    const uploadPhotoBtn = document.getElementById("uploadPhotoBtn");
-    if (uploadPhotoBtn) {
-      uploadPhotoBtn.addEventListener("click", async () => {
-        const f = photoInput && photoInput.files && photoInput.files[0];
-        if (!f) {
-          showToast("Choose a meter or bill photo first!");
-          return;
-        }
-        uploadPhotoBtn.disabled = true;
-        uploadPhotoBtn.textContent = "Scanning media...";
-        photoStatus.textContent = "Scanning frames with OpenCV + OCR (videos take ~5–10s)...";
-        photoResultBox.classList.add("hidden");
-
-        try {
-          const fd = new FormData();
-          fd.append("file", f);
-          const cycleStartParam = Number(document.getElementById("photoCycleStart").value) || 0;
-          const res = await fetch(`/api/reading/photo?auto_save=true&cycle_start_kwh=${encodeURIComponent(cycleStartParam)}`, { method: "POST", body: fd });
-          const data = await res.json();
-          if (!res.ok) {
-            throw new Error(data.detail || `Server error (${res.status})`);
-          }
-
-          const startKwh = Number(document.getElementById("photoCycleStart").value) || 0;
-          if (data.detected_kwh !== null && data.detected_kwh !== undefined) {
-            const detected = Number(data.detected_kwh);
-            const used = startKwh > 0 && detected >= startKwh ? Number((detected - startKwh).toFixed(2)) : detected;
-            state.unitsUsed = used;
-            document.getElementById("sliderUsed").value = Math.min(320, Math.round(used));
-            document.getElementById("sliderUsedLabel").textContent = `${used} kWh`;
-            state.meterLogs.push({
-              date: offsetDate(0),
-              units: used,
-              source: `photo_${data.method}`,
-              note: `Meter ${detected} kWh (${data.validation_note})`
-            });
-            renderAll();
-            photoResultBox.innerHTML = `<div class="space-y-1">
-              <p class="font-bold text-emerald-400">Detected Reading: ${detected} kWh (${data.method}, conf ${data.confidence})</p>
-              <p>Cycle units used so far: <strong class="text-white">${used} kWh</strong> (since ${startKwh} kWh)</p>
-              <p class="text-slate-400">${data.validation_note}</p>
-            </div>`;
-            photoResultBox.classList.remove("hidden");
-            photoStatus.textContent = "Updated dashboard!";
-            showToast(`Detected ${detected} kWh — dashboard updated!`);
-          } else {
-            photoResultBox.innerHTML = `<p class="font-semibold text-amber-300">Could not read a valid kWh number.</p><p class="mt-1 text-slate-400">${data.validation_note || "Try a closer, glare-free photo of the kWh screen."}</p>`;
-            photoResultBox.classList.remove("hidden");
-            photoStatus.textContent = "No valid kWh detected.";
-          }
-        } catch (err) {
-          photoResultBox.innerHTML = `<p class="font-semibold text-rose-400">Upload failed: ${err.message}</p><p class="mt-1 text-slate-400">Make sure you ran: <code class="text-slate-200">pip install python-multipart opencv-python easyocr</code> and restarted uvicorn.</p>`;
-          photoResultBox.classList.remove("hidden");
-          photoStatus.textContent = "Error reading photo.";
-        } finally {
-          uploadPhotoBtn.disabled = false;
-          uploadPhotoBtn.textContent = "Scan Photo / Video & Update Units";
-        }
-      });
-    }
-
-    // Init
-    document.getElementById("logDate").value = offsetDate(0);
-    loadWeather(state.city);
+    fetchDashboard();
   </script>
 </body>
 </html>
