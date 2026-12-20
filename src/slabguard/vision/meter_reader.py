@@ -1,4 +1,4 @@
-"""Smart Meter Photo, 30s Video & Bill Reader for Pakistani Digital Meters (OpenCV + EasyOCR / Tesseract)."""
+"""Smart Meter Photo, 30s Video & Bill Reader with 3-Pass OpenCV Glare Removal."""
 
 from __future__ import annotations
 
@@ -30,17 +30,80 @@ def is_video_file(path: str | Path) -> bool:
     return Path(path).suffix.lower() in VIDEO_EXTENSIONS
 
 
-def preprocess_meter_image(img_bgr: np.ndarray) -> np.ndarray:
-    """Enhance contrast and reduce glass glare on Pakistani digital LCD meters."""
+def _prepare_gray(img_bgr: np.ndarray) -> np.ndarray:
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape
     if w > 1200:
         scale = 1200.0 / w
         gray = cv2.resize(gray, (1200, int(h * scale)), interpolation=cv2.INTER_AREA)
+    elif h < 160 and w < 600:
+        scale = max(160.0 / max(h, 1), 1.5)
+        gray = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
+    return gray
+
+
+def remove_glare_and_normalize(gray: np.ndarray) -> np.ndarray:
+    """Suppress specular white glare spots and flatten uneven shadows/lighting."""
+    # 1. Softly inpaint blown-out pure-white glare patches
+    glare_mask = (gray >= 238).astype(np.uint8) * 255
+    if np.count_nonzero(glare_mask) > 0 and np.count_nonzero(glare_mask) < (gray.size * 0.25):
+        glare_mask = cv2.dilate(glare_mask, np.ones((3, 3), np.uint8), iterations=1)
+        work = cv2.inpaint(gray, glare_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
+    else:
+        work = gray.copy()
+
+    # 2. Estimate uneven illumination/shadow background and divide it out
+    kernel_size = max(21, (min(work.shape[:2]) // 10) | 1)
+    kernel_size = min(kernel_size, 51)
+    bg_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    bg = cv2.morphologyEx(work, cv2.MORPH_CLOSE, bg_kernel)
+    bg = cv2.GaussianBlur(bg, (21, 21), 0)
+    bg = np.clip(bg, 1, 255).astype(np.uint8)
+
+    normalized = cv2.divide(work, bg, scale=255)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    return clahe.apply(normalized)
+
+
+def build_adaptive_7seg(norm_gray: np.ndarray) -> np.ndarray:
+    """Adaptive local thresholding + 7-segment bar closing for harsh glare/shadows."""
+    blur = cv2.GaussianBlur(norm_gray, (3, 3), 0)
+    block = max(15, (min(blur.shape[:2]) // 8) | 1)
+    block = min(block, 41)
+    binary = cv2.adaptiveThreshold(
+        blur,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY,
+        blockSize=block,
+        C=9,
+    )
+    # Slightly thicken dark 7-segment bars so tiny segment gaps connect into solid digits
+    kernel = np.ones((2, 2), np.uint8)
+    closed_digits = cv2.erode(binary, kernel, iterations=1)
+    return closed_digits
+
+
+def preprocess_meter_image(img_bgr: np.ndarray) -> np.ndarray:
+    """Default glare-reduced preprocessing for Pakistani digital LCD meters."""
+    gray = _prepare_gray(img_bgr)
+    return remove_glare_and_normalize(gray)
+
+
+def build_glare_free_variants(img_bgr: np.ndarray) -> List[Tuple[str, np.ndarray]]:
+    """Generate 3 complementary glare-fighting views for robust LCD OCR."""
+    gray = _prepare_gray(img_bgr)
+    norm = remove_glare_and_normalize(gray)
+    seg7 = build_adaptive_7seg(norm)
 
     denoised = cv2.bilateralFilter(gray, d=7, sigmaColor=50, sigmaSpace=50)
-    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-    return clahe.apply(denoised)
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(denoised)
+
+    return [
+        ("glare_norm", norm),
+        ("adaptive_7seg", seg7),
+        ("clahe", clahe),
+    ]
 
 
 def decode_bill_qr(img_bgr: np.ndarray) -> Optional[str]:
@@ -80,6 +143,13 @@ def filter_meter_candidates(
             continue
 
         cleaned = re.sub(r"[^0-9.]", "", txt)
+        # Strip leading zeros from 8-digit AMI LCD displays (e.g. 00000855 -> 855)
+        if "." in cleaned:
+            whole, frac = cleaned.split(".", 1)
+            cleaned = f"{whole.lstrip('0') or '0'}.{frac}"
+        else:
+            cleaned = cleaned.lstrip("0")
+
         if not re.fullmatch(r"\d{2,6}(?:\.\d{1,2})?", cleaned):
             continue
         val = float(cleaned)
@@ -89,7 +159,7 @@ def filter_meter_candidates(
 
     unique_candidates = sorted(set(candidates))
     if not unique_candidates:
-        return None, [], "No valid numeric kWh digits found—try taking a closer photo or video with less glare."
+        return None, [], "No valid numeric kWh digits found—try shading direct sunlight and tilting slightly."
 
     if last_known_kwh is not None and last_known_kwh > 0:
         plausible = [
@@ -153,7 +223,6 @@ def select_video_consensus(
     """Pick the most consistent kWh reading across sampled video frames."""
     if not frame_hits:
         return None, 0
-    # Bucket near-identical readings to 1 decimal place for voting
     rounded = [round(v, 1) for v in frame_hits]
     counts = Counter(rounded)
     max_votes = max(counts.values())
@@ -188,10 +257,33 @@ def read_meter_or_bill_photo(
                 validation_note="Decoded directly from electricity bill QR code.",
             )
 
-    enhanced = preprocess_meter_image(img)
-    raw_texts, confs, engine = _run_ocr(enhanced)
-    best_kwh, candidates, note = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
-    avg_conf = round(float(np.mean(confs)), 2) if confs else 0.0
+    best_kwh: Optional[float] = None
+    candidates: List[float] = []
+    note = ""
+    engine = "easyocr"
+    matched_pass = ""
+    avg_conf = 0.0
+
+    rotations = [None, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_90_CLOCKWISE]
+    for rot in rotations:
+        probe = cv2.rotate(img, rot) if rot is not None else img
+        for variant_name, variant_img in build_glare_free_variants(probe):
+            raw_texts, confs, engine = _run_ocr(variant_img)
+            cand_kwh, cands, cand_note = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
+            if cand_kwh is not None:
+                best_kwh, candidates, note = cand_kwh, cands, cand_note
+                matched_pass = variant_name
+                avg_conf = round(float(np.mean(confs)), 2) if confs else 0.0
+                break
+            if not candidates and cands:
+                candidates, note = cands, cand_note
+            elif not note:
+                note = cand_note
+        if best_kwh is not None:
+            break
+
+    if matched_pass:
+        note = f"[{matched_pass}] {note}"
 
     annotated_path = None
     if save_annotated_to is not None:
@@ -204,7 +296,7 @@ def read_meter_or_bill_photo(
     return PhotoReadResult(
         detected_kwh=best_kwh,
         confidence=avg_conf,
-        method=engine,
+        method=f"{engine}_{matched_pass}" if matched_pass else engine,
         candidates=candidates,
         qr_payload=qr_payload,
         validation_note=note,
@@ -218,7 +310,7 @@ def read_meter_video(
     sample_every_sec: float = 1.5,
     max_frames: int = 24,
 ) -> PhotoReadResult:
-    """Scan a 15-30s video of a cycling Pakistani AMI/digital meter and extract the kWh screen."""
+    """Scan a 15-30s video of a cycling Pakistani AMI/digital meter with glare removal."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise FileNotFoundError(f"Could not open video: {video_path}")
@@ -242,14 +334,16 @@ def read_meter_video(
                 break
             if frame_idx % step == 0:
                 scanned += 1
-                enhanced = preprocess_meter_image(frame)
-                raw_texts, confs, engine_used = _run_ocr(enhanced)
-                best_kwh, cands, _ = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
-                all_candidates.extend(cands)
-                if best_kwh is not None:
-                    frame_hits.append(best_kwh)
-                    if confs:
-                        all_confs.append(float(np.mean(confs)))
+                variants = build_glare_free_variants(frame)[:2]  # glare_norm + adaptive_7seg
+                for _, var_img in variants:
+                    raw_texts, confs, engine_used = _run_ocr(var_img)
+                    best_kwh, cands, _ = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
+                    all_candidates.extend(cands)
+                    if best_kwh is not None:
+                        frame_hits.append(best_kwh)
+                        if confs:
+                            all_confs.append(float(np.mean(confs)))
+                        break
             frame_idx += 1
     finally:
         cap.release()
@@ -259,15 +353,15 @@ def read_meter_video(
     avg_conf = round(float(np.mean(all_confs)), 2) if all_confs else 0.0
 
     if best_kwh is not None:
-        note = f"Scanned {scanned} frames — matched {best_kwh} kWh in {votes} frame(s)."
+        note = f"Scanned {scanned} glare-cleaned frames — matched {best_kwh} kWh in {votes} frame(s)."
         if last_known_kwh:
             note += f" Validated against cycle start ({last_known_kwh:.2f} kWh)."
     else:
         note = (
             f"Scanned {scanned} frames (seen digits: {unique_cands[:8]}), but no reading matched near "
-            f"{last_known_kwh:.2f} kWh. Hold the phone steady on the LCD for 20-30s."
+            f"{last_known_kwh:.2f} kWh. Shade direct sunlight and hold steady on the LCD for 20-30s."
             if last_known_kwh
-            else f"Scanned {scanned} frames without finding a clear kWh screen. Try holding steady with less glare."
+            else f"Scanned {scanned} frames without finding a clear kWh screen. Shade sunlight and retry."
         )
 
     return PhotoReadResult(
