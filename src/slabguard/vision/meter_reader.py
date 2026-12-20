@@ -1,17 +1,22 @@
-"""Smart Meter Photo, 30s Video & Bill Reader with 3-Pass OpenCV Glare Removal."""
+"""Smart Meter Photo, 30s Video & IESCO Bill Reader (Gemini Vision Primary + OpenCV Fallback)."""
 
 from __future__ import annotations
 
+import base64
 from collections import Counter
 from dataclasses import dataclass
+import json
+import os
 from pathlib import Path
 import re
 from typing import Any, List, Optional, Tuple
 
 import cv2
 import numpy as np
+import requests
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".3gp"}
+GEMINI_VISION_MODEL = os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash")
 _EASYOCR_READER: Any = None
 
 
@@ -30,93 +35,174 @@ def is_video_file(path: str | Path) -> bool:
     return Path(path).suffix.lower() in VIDEO_EXTENSIONS
 
 
-def _prepare_gray(img_bgr: np.ndarray) -> np.ndarray:
+def _prepare_gray(img_bgr: np.ndarray, max_width: int = 640) -> np.ndarray:
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape
-    if w > 1200:
-        scale = 1200.0 / w
-        gray = cv2.resize(gray, (1200, int(h * scale)), interpolation=cv2.INTER_AREA)
-    elif h < 160 and w < 600:
-        scale = max(160.0 / max(h, 1), 1.5)
+    if w > max_width:
+        scale = max_width / float(w)
+        gray = cv2.resize(gray, (max_width, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    elif h < 120 and w < 400:
+        scale = max(120.0 / max(h, 1), 1.5)
         gray = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
     return gray
 
 
 def remove_glare_and_normalize(gray: np.ndarray) -> np.ndarray:
-    """Suppress specular white glare spots and flatten uneven shadows/lighting."""
-    # 1. Softly inpaint blown-out pure-white glare patches
-    glare_mask = (gray >= 238).astype(np.uint8) * 255
-    if np.count_nonzero(glare_mask) > 0 and np.count_nonzero(glare_mask) < (gray.size * 0.25):
-        glare_mask = cv2.dilate(glare_mask, np.ones((3, 3), np.uint8), iterations=1)
-        work = cv2.inpaint(gray, glare_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
-    else:
-        work = gray.copy()
-
-    # 2. Estimate uneven illumination/shadow background and divide it out
-    kernel_size = max(21, (min(work.shape[:2]) // 10) | 1)
-    kernel_size = min(kernel_size, 51)
-    bg_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-    bg = cv2.morphologyEx(work, cv2.MORPH_CLOSE, bg_kernel)
-    bg = cv2.GaussianBlur(bg, (21, 21), 0)
-    bg = np.clip(bg, 1, 255).astype(np.uint8)
-
-    normalized = cv2.divide(work, bg, scale=255)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    work = np.minimum(gray, 235).astype(np.uint8)
+    bg = cv2.GaussianBlur(work, (31, 31), 0)
+    bg = np.clip(bg, 15, 255).astype(np.uint8)
+    normalized = cv2.divide(work, bg, scale=245)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
     return clahe.apply(normalized)
 
 
-def build_adaptive_7seg(norm_gray: np.ndarray) -> np.ndarray:
-    """Adaptive local thresholding + 7-segment bar closing for harsh glare/shadows."""
-    blur = cv2.GaussianBlur(norm_gray, (3, 3), 0)
-    block = max(15, (min(blur.shape[:2]) // 8) | 1)
-    block = min(block, 41)
-    binary = cv2.adaptiveThreshold(
-        blur,
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY,
-        blockSize=block,
-        C=9,
-    )
-    # Slightly thicken dark 7-segment bars so tiny segment gaps connect into solid digits
-    kernel = np.ones((2, 2), np.uint8)
-    closed_digits = cv2.erode(binary, kernel, iterations=1)
-    return closed_digits
-
-
 def preprocess_meter_image(img_bgr: np.ndarray) -> np.ndarray:
-    """Default glare-reduced preprocessing for Pakistani digital LCD meters."""
-    gray = _prepare_gray(img_bgr)
-    return remove_glare_and_normalize(gray)
+    return remove_glare_and_normalize(_prepare_gray(img_bgr))
 
 
-def build_glare_free_variants(img_bgr: np.ndarray) -> List[Tuple[str, np.ndarray]]:
-    """Generate 3 complementary glare-fighting views for robust LCD OCR."""
-    gray = _prepare_gray(img_bgr)
-    norm = remove_glare_and_normalize(gray)
-    seg7 = build_adaptive_7seg(norm)
+def _encode_jpeg_b64(img_bgr: np.ndarray, max_dim: int = 1024, quality: int = 85) -> str:
+    h, w = img_bgr.shape[:2]
+    longest = max(h, w)
+    if longest > max_dim:
+        scale = max_dim / float(longest)
+        img_bgr = cv2.resize(img_bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        raise RuntimeError("Failed to encode image as JPEG.")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
 
-    denoised = cv2.bilateralFilter(gray, d=7, sigmaColor=50, sigmaSpace=50)
-    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(denoised)
 
-    return [
-        ("glare_norm", norm),
-        ("adaptive_7seg", seg7),
-        ("clahe", clahe),
-    ]
+def _call_gemini_vision(
+    img_bgr: np.ndarray,
+    last_known_kwh: Optional[float] = None,
+    is_contact_sheet: bool = False,
+) -> Optional[PhotoReadResult]:
+    """Use free Gemini Vision API (GEMINI_API_KEY) to accurately read 7-segment LCDs, rotated photos & bills."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    b64_img = _encode_jpeg_b64(img_bgr, max_dim=1280 if is_contact_sheet else 1024)
+    hint = (
+        f" The previous meter reading was {last_known_kwh:.2f} kWh, so the new cumulative kWh reading should be >= {last_known_kwh:.2f}."
+        if last_known_kwh and last_known_kwh > 0
+        else ""
+    )
+    sheet_note = (
+        "This image is a 2x3 grid of frames from a cycling electricity meter video. Find the frame showing cumulative kWh (often labeled kWh, 1.8.0, or 15.8.0) and ignore Date, Time, Voltage (~220-240V), or small kW screens."
+        if is_contact_sheet
+        else "This image may be rotated 90 degrees or have glass glare. It is either a Pakistani digital/AMI 7-segment electricity meter LCD or an IESCO/DISCO electricity bill."
+    )
+    prompt = (
+        f"{sheet_note}{hint} "
+        "Extract the cumulative meter reading in kWh (strip leading zeros, e.g. 000871 -> 871; for a bill, use PRESENT READING). "
+        "Respond ONLY with raw JSON (no markdown fences): "
+        '{"kwh": <number or null>, "screen_type": "kwh"|"bill"|"voltage"|"date"|"other", "note": "<brief explanation>"}'
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_VISION_MODEL}:generateContent?key={api_key}"
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}},
+                ]
+            }
+        ],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 180},
+    }
+
+    try:
+        resp = requests.post(url, json=payload, timeout=25)
+        resp.raise_for_status()
+        body = resp.json()
+        text = body["candidates"][0]["content"]["parts"][0]["text"].strip()
+        # Strip accidental markdown code fences if present
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+        parsed = json.loads(text)
+    except Exception as exc:
+        return PhotoReadResult(
+            detected_kwh=None,
+            confidence=0.0,
+            method="gemini_vision_error",
+            candidates=[],
+            qr_payload=None,
+            validation_note=f"Gemini Vision API error: {exc}",
+        )
+
+    raw_kwh = parsed.get("kwh")
+    screen_type = str(parsed.get("screen_type", "other"))
+    note = str(parsed.get("note", "")).strip()
+
+    if raw_kwh is None:
+        return PhotoReadResult(
+            detected_kwh=None,
+            confidence=0.0,
+            method=f"gemini_vision_{screen_type}",
+            candidates=[],
+            qr_payload=None,
+            validation_note=note or f"Detected {screen_type} screen rather than kWh.",
+        )
+
+    val = float(raw_kwh)
+    return PhotoReadResult(
+        detected_kwh=val,
+        confidence=0.96,
+        method="gemini_vision_video" if is_contact_sheet else f"gemini_vision_{screen_type}",
+        candidates=[val],
+        qr_payload=None,
+        validation_note=note or f"Read {val:g} kWh via Gemini Vision ({screen_type}).",
+    )
+
+
+def _build_video_contact_sheet(video_path: str | Path, num_frames: int = 6) -> np.ndarray:
+    """Sample 6 evenly-spaced frames from a 15-30s video and stitch into one 2x3 JPEG grid."""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise FileNotFoundError(f"Could not open video: {video_path}")
+
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    frames: List[np.ndarray] = []
+    try:
+        if total >= num_frames:
+            indices = [int(i * (total - 1) / (num_frames - 1)) for i in range(num_frames)]
+            for idx in indices:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    frames.append(frame)
+        else:
+            while len(frames) < num_frames:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                frames.append(frame)
+    finally:
+        cap.release()
+
+    if not frames:
+        raise RuntimeError("Could not decode any frames from video.")
+
+    tile_w, tile_h = 420, 320
+    tiles: List[np.ndarray] = []
+    for f in frames[:num_frames]:
+        tiles.append(cv2.resize(f, (tile_w, tile_h), interpolation=cv2.INTER_AREA))
+    while len(tiles) < 6:
+        tiles.append(np.zeros((tile_h, tile_w, 3), dtype=np.uint8))
+
+    row1 = np.hstack(tiles[0:3])
+    row2 = np.hstack(tiles[3:6])
+    return np.vstack([row1, row2])
 
 
 def decode_bill_qr(img_bgr: np.ndarray) -> Optional[str]:
-    """Decode QR code from the new compact Pakistan DISCO electricity bill using OpenCV."""
     detector = cv2.QRCodeDetector()
     data, _, _ = detector.detectAndDecode(img_bgr)
-    if data and data.strip():
-        return data.strip()
-    return None
+    return data.strip() if data and data.strip() else None
 
 
 def parse_kwh_from_qr(qr_text: str) -> Optional[float]:
-    """Extract units consumed or present reading if encoded in bill QR text."""
     patterns = [
         r"(?:units[_\s-]*consumed|units|kwh)\s*[:=]\s*(\d+(?:\.\d+)?)",
         r"(?:present[_\s-]*reading)\s*[:=]\s*(\d+(?:\.\d+)?)",
@@ -143,7 +229,6 @@ def filter_meter_candidates(
             continue
 
         cleaned = re.sub(r"[^0-9.]", "", txt)
-        # Strip leading zeros from 8-digit AMI LCD displays (e.g. 00000855 -> 855)
         if "." in cleaned:
             whole, frac = cleaned.split(".", 1)
             cleaned = f"{whole.lstrip('0') or '0'}.{frac}"
@@ -159,7 +244,7 @@ def filter_meter_candidates(
 
     unique_candidates = sorted(set(candidates))
     if not unique_candidates:
-        return None, [], "No valid numeric kWh digits found—try shading direct sunlight and tilting slightly."
+        return None, [], "No valid numeric kWh digits found. Set GEMINI_API_KEY for accurate 7-segment LCD & bill reading."
 
     if last_known_kwh is not None and last_known_kwh > 0:
         plausible = [
@@ -172,14 +257,12 @@ def filter_meter_candidates(
         return (
             None,
             unique_candidates,
-            f"Detected {unique_candidates}, but none matched expected range near {last_known_kwh:.2f} kWh "
-            "(meter may have been on Date/Time/Voltage screen).",
+            f"Detected {unique_candidates}, none matched near {last_known_kwh:.2f} kWh.",
         )
 
     non_voltage = [v for v in unique_candidates if not (200.0 <= v <= 255.0)]
     pool = non_voltage if non_voltage else unique_candidates
-    best = max(pool)
-    return best, unique_candidates, "Selected largest numeric reading (set your previous meter reading for strict validation)."
+    return max(pool), unique_candidates, "Selected largest numeric reading."
 
 
 def _get_easyocr_reader() -> Any:
@@ -191,36 +274,30 @@ def _get_easyocr_reader() -> Any:
 
 
 def _run_ocr(enhanced_gray: np.ndarray) -> Tuple[List[str], List[float], str]:
-    """Run cached EasyOCR -> pytesseract fallback to extract digit strings."""
     try:
         reader = _get_easyocr_reader()
         results = reader.readtext(enhanced_gray, allowlist="0123456789.:-/ ")
-        texts = [r[1] for r in results]
-        confs = [float(r[2]) for r in results]
-        return texts, confs, "easyocr"
+        return [r[1] for r in results], [float(r[2]) for r in results], "easyocr"
     except ImportError:
         pass
 
     try:
         import pytesseract
 
-        cfg = "--psm 6 -c tessedit_char_whitelist=0123456789.:-/"
+        cfg = "--oem 1 --psm 6 -c tessedit_char_whitelist=0123456789.:-/"
         text = pytesseract.image_to_string(enhanced_gray, config=cfg)
         tokens = [t.strip() for t in re.split(r"\s+", text) if t.strip()]
         return tokens, [0.75] * len(tokens), "pytesseract"
     except ImportError:
         pass
 
-    raise RuntimeError(
-        "No OCR backend installed. Run `pip install easyocr` (recommended) or `pip install pytesseract`."
-    )
+    raise RuntimeError("Set GEMINI_API_KEY (recommended) or install pytesseract/easyocr.")
 
 
 def select_video_consensus(
     frame_hits: List[float],
     last_known_kwh: Optional[float] = None,
 ) -> Tuple[Optional[float], int]:
-    """Pick the most consistent kWh reading across sampled video frames."""
     if not frame_hits:
         return None, 0
     rounded = [round(v, 1) for v in frame_hits]
@@ -228,10 +305,8 @@ def select_video_consensus(
     max_votes = max(counts.values())
     top_vals = [val for val, cnt in counts.items() if cnt == max_votes]
     if last_known_kwh is not None and last_known_kwh > 0:
-        best = min(top_vals, key=lambda v: abs(v - last_known_kwh))
-    else:
-        best = max(top_vals)
-    return best, max_votes
+        return min(top_vals, key=lambda v: abs(v - last_known_kwh)), max_votes
+    return max(top_vals), max_votes
 
 
 def read_meter_or_bill_photo(
@@ -239,11 +314,17 @@ def read_meter_or_bill_photo(
     last_known_kwh: Optional[float] = None,
     save_annotated_to: Optional[str | Path] = None,
 ) -> PhotoReadResult:
-    """Read kWh units from a photo of a Pakistani electricity meter LCD or new compact bill."""
+    """Read kWh from a meter LCD or bill photo (uses Gemini Vision first when GEMINI_API_KEY is set)."""
     img = cv2.imread(str(image_path))
     if img is None:
         raise FileNotFoundError(f"Could not open image: {image_path}")
 
+    # 1. Primary: Gemini Vision API (handles 7-segment LCDs, 90-deg rotation, glare, and IESCO bills!)
+    gem_res = _call_gemini_vision(img, last_known_kwh=last_known_kwh, is_contact_sheet=False)
+    if gem_res is not None and gem_res.method != "gemini_vision_error":
+        return gem_res
+
+    # 2. Fallback: QR code + local OpenCV/Tesseract OCR
     qr_payload = decode_bill_qr(img)
     if qr_payload:
         qr_kwh = parse_kwh_from_qr(qr_payload)
@@ -257,60 +338,37 @@ def read_meter_or_bill_photo(
                 validation_note="Decoded directly from electricity bill QR code.",
             )
 
-    best_kwh: Optional[float] = None
-    candidates: List[float] = []
-    note = ""
-    engine = "easyocr"
-    matched_pass = ""
-    avg_conf = 0.0
-
-    rotations = [None, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_90_CLOCKWISE]
-    for rot in rotations:
-        probe = cv2.rotate(img, rot) if rot is not None else img
-        for variant_name, variant_img in build_glare_free_variants(probe):
-            raw_texts, confs, engine = _run_ocr(variant_img)
-            cand_kwh, cands, cand_note = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
-            if cand_kwh is not None:
-                best_kwh, candidates, note = cand_kwh, cands, cand_note
-                matched_pass = variant_name
-                avg_conf = round(float(np.mean(confs)), 2) if confs else 0.0
-                break
-            if not candidates and cands:
-                candidates, note = cands, cand_note
-            elif not note:
-                note = cand_note
-        if best_kwh is not None:
-            break
-
-    if matched_pass:
-        note = f"[{matched_pass}] {note}"
-
-    annotated_path = None
-    if save_annotated_to is not None:
-        out = img.copy()
-        label = f"Detected: {best_kwh} kWh" if best_kwh is not None else "No valid kWh"
-        cv2.putText(out, label, (20, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 220, 120), 3)
-        cv2.imwrite(str(save_annotated_to), out)
-        annotated_path = str(save_annotated_to)
+    enhanced = preprocess_meter_image(img)
+    raw_texts, confs, engine = _run_ocr(enhanced)
+    best_kwh, candidates, note = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
+    avg_conf = round(float(np.mean(confs)), 2) if confs else 0.0
+    if gem_res is not None and gem_res.method == "gemini_vision_error":
+        note = f"{gem_res.validation_note} | Fallback: {note}"
 
     return PhotoReadResult(
         detected_kwh=best_kwh,
         confidence=avg_conf,
-        method=f"{engine}_{matched_pass}" if matched_pass else engine,
+        method=engine,
         candidates=candidates,
         qr_payload=qr_payload,
         validation_note=note,
-        annotated_image_path=annotated_path,
+        annotated_image_path=None,
     )
 
 
 def read_meter_video(
     video_path: str | Path,
     last_known_kwh: Optional[float] = None,
-    sample_every_sec: float = 1.5,
-    max_frames: int = 24,
+    sample_every_sec: float = 2.5,
+    max_frames: int = 10,
 ) -> PhotoReadResult:
-    """Scan a 15-30s video of a cycling Pakistani AMI/digital meter with glare removal."""
+    """Read kWh from a 15-30s cycling meter video (1 fast Gemini Vision call on a 2x3 frame grid)."""
+    if os.getenv("GEMINI_API_KEY", "").strip():
+        sheet = _build_video_contact_sheet(video_path, num_frames=6)
+        gem_res = _call_gemini_vision(sheet, last_known_kwh=last_known_kwh, is_contact_sheet=True)
+        if gem_res is not None and gem_res.method != "gemini_vision_error":
+            return gem_res
+
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise FileNotFoundError(f"Could not open video: {video_path}")
@@ -325,7 +383,7 @@ def read_meter_video(
     frame_hits: List[float] = []
     all_candidates: List[float] = []
     all_confs: List[float] = []
-    engine_used = "easyocr"
+    engine_used = "pytesseract"
 
     try:
         while scanned < max_frames:
@@ -334,15 +392,15 @@ def read_meter_video(
                 break
             if frame_idx % step == 0:
                 scanned += 1
-                variants = build_glare_free_variants(frame)[:2]  # glare_norm + adaptive_7seg
-                for _, var_img in variants:
-                    raw_texts, confs, engine_used = _run_ocr(var_img)
-                    best_kwh, cands, _ = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
-                    all_candidates.extend(cands)
-                    if best_kwh is not None:
-                        frame_hits.append(best_kwh)
-                        if confs:
-                            all_confs.append(float(np.mean(confs)))
+                var_img = preprocess_meter_image(frame)
+                raw_texts, confs, engine_used = _run_ocr(var_img)
+                best_kwh, cands, _ = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
+                all_candidates.extend(cands)
+                if best_kwh is not None:
+                    frame_hits.append(best_kwh)
+                    if confs:
+                        all_confs.append(float(np.mean(confs)))
+                    if len(frame_hits) >= 2:
                         break
             frame_idx += 1
     finally:
@@ -351,18 +409,11 @@ def read_meter_video(
     unique_cands = sorted(set(all_candidates))
     best_kwh, votes = select_video_consensus(frame_hits, last_known_kwh=last_known_kwh)
     avg_conf = round(float(np.mean(all_confs)), 2) if all_confs else 0.0
-
-    if best_kwh is not None:
-        note = f"Scanned {scanned} glare-cleaned frames — matched {best_kwh} kWh in {votes} frame(s)."
-        if last_known_kwh:
-            note += f" Validated against cycle start ({last_known_kwh:.2f} kWh)."
-    else:
-        note = (
-            f"Scanned {scanned} frames (seen digits: {unique_cands[:8]}), but no reading matched near "
-            f"{last_known_kwh:.2f} kWh. Shade direct sunlight and hold steady on the LCD for 20-30s."
-            if last_known_kwh
-            else f"Scanned {scanned} frames without finding a clear kWh screen. Shade sunlight and retry."
-        )
+    note = (
+        f"Scanned {scanned} frames — matched {best_kwh} kWh in {votes} frame(s)."
+        if best_kwh is not None
+        else f"Scanned {scanned} frames without finding kWh. Set GEMINI_API_KEY on Render for accurate 7-segment reading."
+    )
 
     return PhotoReadResult(
         detected_kwh=best_kwh,
@@ -378,7 +429,6 @@ def read_meter_media(
     media_path: str | Path,
     last_known_kwh: Optional[float] = None,
 ) -> PhotoReadResult:
-    """Automatically handle either a meter/bill photo or a 15-30s meter video."""
     if is_video_file(media_path):
         return read_meter_video(media_path, last_known_kwh=last_known_kwh)
     return read_meter_or_bill_photo(media_path, last_known_kwh=last_known_kwh)

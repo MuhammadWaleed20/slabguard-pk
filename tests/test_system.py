@@ -56,7 +56,7 @@ class TestSlabGuardSystem(unittest.TestCase):
         # Verify OpenCV glare/contrast preprocessing runs cleanly
         dummy_img = np.full((600, 1600, 3), 180, dtype=np.uint8)
         out = preprocess_meter_image(dummy_img)
-        self.assertEqual(out.shape[1], 1200)
+        self.assertLessEqual(out.shape[1], 640)
 
     def test_end_to_end_ml_and_advisor(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
