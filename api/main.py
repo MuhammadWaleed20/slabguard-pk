@@ -108,10 +108,12 @@ def serve_web_ui() -> FileResponse:
 
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
+    db = SlabGuardDB()
     return {
         "status": "ok",
         "service": "electroguard",
-        "version": "3.0.0",
+        "version": "3.1.0",
+        "database": db.backend,
         "model_ready": MODEL_BUNDLE_PATH.exists(),
     }
 
