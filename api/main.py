@@ -1,4 +1,4 @@
-"""Slab-Guard PK — Clean FastAPI Backend for Daily Meter Photo Tracking, Weather-Aware Forecasting & Hardware Ingestion."""
+"""ElectroGuard — Multi-User FastAPI Backend for Simple Electricity Usage & Hardware Tracking."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Cookie, FastAPI, File, Header, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -18,20 +18,35 @@ FRONTEND_INDEX = PROJECT_ROOT / "frontend" / "index.html"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from slabguard.advisor import generate_slab_advice
-from slabguard.config import API_SECRET_TOKEN, MODEL_BUNDLE_PATH
+from slabguard.config import MODEL_BUNDLE_PATH
 from slabguard.database import SlabGuardDB
-from slabguard.ml.anomaly import EnergyAnomalyDetector
-from slabguard.ml.forecaster import ElectricityForecaster
-from slabguard.tariff import PakistanTariffEngine
 from slabguard.vision.meter_reader import read_meter_media
-from slabguard.weather import fetch_weather_forecast
+
+SESSION_COOKIE = "eg_session"
 
 app = FastAPI(
-    title="Slab-Guard PK",
-    description="Daily electricity meter photo/video tracker & weather-aware protected slab monitor.",
-    version="2.2.0",
+    title="ElectroGuard",
+    description="Simple multi-user electricity usage & protected-slab tracker.",
+    version="3.0.0",
 )
+
+
+class RegisterIn(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginIn(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ProfileUpdateIn(BaseModel):
+    cycle_start_kwh: Optional[float] = Field(None, ge=0)
+    cycle_start_date: Optional[str] = None
+    target_slab_units: Optional[int] = Field(None, ge=50, le=2000)
+    reset_readings: bool = False
 
 
 class MeterReadingIn(BaseModel):
@@ -42,154 +57,46 @@ class MeterReadingIn(BaseModel):
     notes: str = ""
 
 
-class ProfileUpdateIn(BaseModel):
-    city: Optional[str] = None
-    cycle_start_kwh: Optional[float] = Field(None, ge=0)
-    cycle_start_date: Optional[str] = None
-    billing_start_day: Optional[int] = Field(None, ge=1, le=28)
-    target_slab_units: Optional[int] = Field(None, ge=50, le=2000)
-    reset_readings: bool = False
+def _extract_session_token(
+    eg_session: Optional[str],
+    authorization: Optional[str],
+) -> Optional[str]:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    if eg_session:
+        return eg_session.strip()
+    return None
 
 
-def _verify_token(x_api_token: Optional[str]) -> None:
-    if API_SECRET_TOKEN and x_api_token != API_SECRET_TOKEN:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Token header")
+def _require_user(
+    db: SlabGuardDB,
+    eg_session: Optional[str],
+    authorization: Optional[str],
+) -> Dict[str, Any]:
+    token = _extract_session_token(eg_session, authorization)
+    user = db.get_user_by_session(token or "")
+    if not user:
+        raise HTTPException(status_code=401, detail="Please log in to continue.")
+    return user
 
 
-def _compute_cycle_window(cycle_start_date: str, billing_start_day: int) -> Tuple[int, int, str]:
-    """Return (days_elapsed, days_left, display_start_date) for a 30-day billing cycle."""
+def _compute_cycle_window(cycle_start_date: str, billing_start_day: int) -> Tuple[int, int]:
     today = date.today()
     if cycle_start_date:
         try:
             start_dt = date.fromisoformat(cycle_start_date[:10])
             elapsed = max(1, (today - start_dt).days)
             if elapsed < 30:
-                return elapsed, max(1, 30 - elapsed), start_dt.isoformat()
+                return elapsed, max(1, 30 - elapsed)
             cycle_pos = elapsed % 30
-            days_elapsed = max(1, cycle_pos)
-            days_left = max(1, 30 - cycle_pos)
-            return days_elapsed, days_left, start_dt.isoformat()
+            return max(1, cycle_pos), max(1, 30 - cycle_pos)
         except ValueError:
             pass
-
     if today.day >= billing_start_day:
         days_elapsed = max(1, today.day - billing_start_day)
-        start_dt = today.replace(day=min(billing_start_day, 28))
     else:
         days_elapsed = max(1, (30 - billing_start_day) + today.day)
-        start_dt = today - timedelta(days=days_elapsed)
-    days_left = max(1, 30 - days_elapsed)
-    return days_elapsed, days_left, start_dt.isoformat()
-
-
-def _build_weather_and_forecast(
-    city: str,
-    units_used: float,
-    daily_avg: float,
-    days_left: int,
-    target_slab: int,
-    safe_daily_cap: float,
-    has_readings: bool,
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Fetch live weather for the user's city and compute weather-adjusted month-end bill estimate."""
-    forecast_days = max(3, min(days_left, 7))
-    try:
-        wdf = fetch_weather_forecast(city=city, days=forecast_days)
-        today_row = wdf.iloc[0]
-        avg_max = float(wdf["temp_max_c"].mean())
-        min_low = float(wdf["temp_min_c"].min())
-        max_high = float(wdf["temp_max_c"].max())
-        humidity = int(round(float(today_row["humidity_pct"])))
-        condition = str(today_row["weather_type"])
-        temp_now = round(float((today_row["temp_max_c"] + today_row["temp_min_c"]) / 2.0), 1)
-        weather_info = {
-            "city": city,
-            "temp_c": temp_now,
-            "temp_high_c": round(float(today_row["temp_max_c"]), 1),
-            "temp_low_c": round(float(today_row["temp_min_c"]), 1),
-            "range_low_c": round(min_low, 0),
-            "range_high_c": round(max_high, 0),
-            "humidity_pct": humidity,
-            "condition": condition,
-        }
-    except Exception:
-        avg_max = 26.0
-        condition = "Clear"
-        weather_info = {
-            "city": city,
-            "temp_c": None,
-            "temp_high_c": None,
-            "temp_low_c": None,
-            "range_low_c": None,
-            "range_high_c": None,
-            "humidity_pct": None,
-            "condition": "Unavailable",
-        }
-
-    # Weather sensitivity adjustment for cooling/heating load
-    if avg_max >= 38.0:
-        weather_factor = 1.18
-        weather_context = f"Hot weather ({round(avg_max)}°C highs) in {city} can raise AC usage"
-    elif avg_max >= 33.0:
-        weather_factor = 1.08
-        weather_context = f"Warm weather ({round(avg_max)}°C highs) in {city} may slightly lift cooling load"
-    elif avg_max <= 15.0:
-        weather_factor = 1.05
-        weather_context = f"Cold weather ({round(avg_max)}°C highs) in {city} — watch electric heater/geyser hours"
-    else:
-        weather_factor = 1.0
-        weather_context = f"Mild weather ({round(avg_max)}°C highs) in {city} keeps cooling & heating demand low"
-
-    tariff = PakistanTariffEngine()
-    cliff_penalty = round(
-        tariff.calculate_bill(201).total_bill_pkr - tariff.calculate_bill(200).total_bill_pkr, 0
-    )
-
-    if not has_readings or daily_avg <= 0:
-        return weather_info, {
-            "has_projection": False,
-            "projected_units": 0.0,
-            "estimated_bill_pkr": None,
-            "slab_category": "Protected" if target_slab <= 200 else "Standard",
-            "cliff_warning": "",
-            "weather_tip": f"{weather_context}. Log your first meter reading to see your month-end bill forecast.",
-        }
-
-    projected_units = round(units_used + (daily_avg * weather_factor * days_left), 1)
-    est = tariff.calculate_bill(projected_units)
-
-    cliff_warning = ""
-    if projected_units > target_slab:
-        if target_slab == 200:
-            cliff_warning = f"At this pace you may cross 200 units, losing Protected status (+Rs. {int(cliff_penalty):,} jump)."
-        else:
-            cliff_warning = f"Projected to exceed your {target_slab}-unit limit by {round(projected_units - target_slab, 1)} units."
-        tip = f"{weather_context}. Try keeping daily usage under {safe_daily_cap:.1f} kWh/day for the remaining {days_left} days."
-    elif projected_units > target_slab * 0.85:
-        tip = f"{weather_context}. You're close to your {target_slab}-unit limit — aim for under {safe_daily_cap:.1f} kWh/day."
-    else:
-        tip = f"{weather_context}. You're comfortably on track to finish around {round(projected_units)} units."
-
-    return weather_info, {
-        "has_projection": True,
-        "projected_units": projected_units,
-        "estimated_bill_pkr": round(est.total_bill_pkr, 0),
-        "slab_category": est.category,
-        "cliff_warning": cliff_warning,
-        "weather_tip": tip,
-    }
-
-
-def _load_or_train_forecaster(db: SlabGuardDB) -> ElectricityForecaster:
-    forecaster = ElectricityForecaster()
-    if MODEL_BUNDLE_PATH.exists():
-        return forecaster.load()
-    df = db.get_daily_usage_df()
-    if len(df) < 30:
-        raise HTTPException(status_code=400, detail="Run `python scripts/bootstrap.py` first.")
-    forecaster.fit(df)
-    forecaster.save()
-    return forecaster
+    return days_elapsed, max(1, 30 - days_elapsed)
 
 
 @app.get("/", include_in_schema=False)
@@ -203,28 +110,97 @@ def serve_web_ui() -> FileResponse:
 def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "service": "slabguard-pk",
-        "version": "2.2.0",
+        "service": "electroguard",
+        "version": "3.0.0",
         "model_ready": MODEL_BUNDLE_PATH.exists(),
     }
 
 
-@app.get("/api/dashboard")
-def get_dashboard() -> Dict[str, Any]:
-    """Return user profile, current-cycle readings, live weather, and bill forecast."""
-    db = SlabGuardDB()
-    profile = db.get_profile()
-    is_configured = bool(profile.get("is_configured"))
+# ── Authentication Endpoints ──────────────────────────────────────────────────
 
-    city = str(profile.get("city", "Islamabad"))
-    cycle_start = float(profile.get("cycle_start_kwh", 0.0))
-    cycle_start_date = str(profile.get("cycle_start_date", "") or "")
-    target_slab = int(profile.get("target_slab_units", 200))
-    billing_day = int(profile.get("billing_start_day", 1))
-    days_elapsed, days_left, resolved_start_date = _compute_cycle_window(cycle_start_date, billing_day)
+@app.post("/api/auth/register")
+def register_user(payload: RegisterIn, response: Response) -> Dict[str, Any]:
+    if "@" not in payload.email or "." not in payload.email:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    db = SlabGuardDB()
+    try:
+        user = db.create_user(name=payload.name, email=payload.email, password=payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    token = db.create_session(user["id"])
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 30,
+    )
+    return {"status": "registered", "token": token, "user": user}
+
+
+@app.post("/api/auth/login")
+def login_user(payload: LoginIn, response: Response) -> Dict[str, Any]:
+    db = SlabGuardDB()
+    user = db.authenticate_user(email=payload.email, password=payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+
+    token = db.create_session(user["id"])
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 30,
+    )
+    return {"status": "logged_in", "token": token, "user": user}
+
+
+@app.post("/api/auth/logout")
+def logout_user(
+    response: Response,
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    db = SlabGuardDB()
+    token = _extract_session_token(eg_session, authorization)
+    if token:
+        db.delete_session(token)
+    response.delete_cookie(SESSION_COOKIE)
+    return {"status": "logged_out"}
+
+
+@app.get("/api/auth/me")
+def get_current_user(
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    db = SlabGuardDB()
+    user = _require_user(db, eg_session, authorization)
+    return {"user": user}
+
+
+# ── Per-User Dashboard & Profile ──────────────────────────────────────────────
+
+@app.get("/api/dashboard")
+def get_dashboard(
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    db = SlabGuardDB()
+    user = _require_user(db, eg_session, authorization)
+    user_id = int(user["id"])
+    is_configured = bool(user.get("is_configured"))
+
+    cycle_start = float(user.get("cycle_start_kwh", 0.0))
+    cycle_start_date = str(user.get("cycle_start_date", "") or "")
+    target_slab = int(user.get("target_slab_units", 200))
+    billing_day = int(user.get("billing_start_day", 1))
+    days_elapsed, days_left = _compute_cycle_window(cycle_start_date, billing_day)
 
     raw_readings = (
-        db.list_meter_readings(limit=60, since_date=cycle_start_date or None)
+        db.list_meter_readings(limit=60, since_date=cycle_start_date or None, user_id=user_id)
         if is_configured
         else []
     )
@@ -246,51 +222,37 @@ def get_dashboard() -> Dict[str, Any]:
 
     latest_kwh = enriched[-1]["cumulative_kwh"] if enriched else cycle_start
     units_used = round(max(0.0, latest_kwh - cycle_start), 2) if (is_configured and enriched) else 0.0
-    today_kwh = enriched[-1]["daily_kwh"] if enriched else 0.0
     daily_avg = round(units_used / days_elapsed, 2) if units_used > 0 else 0.0
     remaining_units = round(max(0.0, target_slab - units_used), 2)
     safe_daily_cap = round(remaining_units / days_left, 2)
 
-    weather_info, bill_forecast = _build_weather_and_forecast(
-        city=city,
-        units_used=units_used,
-        daily_avg=daily_avg,
-        days_left=days_left,
-        target_slab=target_slab,
-        safe_daily_cap=safe_daily_cap,
-        has_readings=bool(enriched),
-    )
-
-    projected_total = bill_forecast["projected_units"]
-    if units_used >= target_slab or (bill_forecast["has_projection"] and projected_total > target_slab):
+    if units_used >= target_slab:
         status_mode = "DANGER"
-    elif bill_forecast["has_projection"] and projected_total > target_slab * 0.85:
+    elif units_used >= target_slab * 0.8:
         status_mode = "CAUTION"
     else:
         status_mode = "SAFE"
 
     return {
         "is_configured": is_configured,
+        "user": {
+            "id": user_id,
+            "name": user["name"],
+            "email": user["email"],
+            "device_token": user["device_token"],
+        },
         "profile": {
-            "city": city,
             "cycle_start_kwh": cycle_start,
-            "cycle_start_date": resolved_start_date if cycle_start_date else "",
-            "billing_start_day": billing_day,
+            "cycle_start_date": cycle_start_date,
             "target_slab_units": target_slab,
         },
-        "weather": weather_info,
-        "forecast": bill_forecast,
         "summary": {
-            "cycle_start_kwh": cycle_start,
-            "latest_kwh": latest_kwh,
             "units_used": units_used,
-            "today_kwh": today_kwh,
-            "daily_avg": daily_avg,
-            "days_elapsed": days_elapsed,
-            "days_left": days_left,
             "remaining_units": remaining_units,
+            "daily_avg": daily_avg,
+            "days_left": days_left,
             "safe_daily_cap": safe_daily_cap,
-            "projected_total": projected_total,
+            "latest_kwh": latest_kwh,
             "target_slab": target_slab,
             "status_mode": status_mode,
         },
@@ -299,16 +261,21 @@ def get_dashboard() -> Dict[str, Any]:
 
 
 @app.post("/api/profile")
-def update_profile(payload: ProfileUpdateIn) -> Dict[str, Any]:
+def update_profile(
+    payload: ProfileUpdateIn,
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
     db = SlabGuardDB()
+    user = _require_user(db, eg_session, authorization)
+    user_id = int(user["id"])
     if payload.reset_readings:
-        db.clear_meter_readings()
+        db.clear_meter_readings(user_id=user_id)
     configured_flag = True if (payload.cycle_start_kwh is not None) else None
-    updated = db.update_profile(
-        city=payload.city,
+    updated = db.update_user_profile(
+        user_id=user_id,
         cycle_start_kwh=payload.cycle_start_kwh,
         cycle_start_date=payload.cycle_start_date,
-        billing_start_day=payload.billing_start_day,
         target_slab_units=payload.target_slab_units,
         is_configured=configured_flag,
     )
@@ -316,38 +283,61 @@ def update_profile(payload: ProfileUpdateIn) -> Dict[str, Any]:
 
 
 @app.post("/api/reset")
-def reset_user_cycle() -> Dict[str, Any]:
-    """Reset readings and cycle settings so a new user or new billing month can start fresh."""
+def reset_user_cycle(
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
     db = SlabGuardDB()
-    profile = db.reset_cycle()
-    return {"status": "reset", "profile": profile}
+    user = _require_user(db, eg_session, authorization)
+    updated = db.reset_user_cycle(int(user["id"]))
+    return {"status": "reset", "profile": updated}
 
+
+# ── Per-User Meter Readings (Web + NodeMCU/PZEM Hardware) ─────────────────────
 
 @app.post("/api/reading")
-def ingest_meter_reading(payload: MeterReadingIn, x_api_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    """Ingest meter readings from ESP32/NodeMCU PZEM hardware or manual confirmation."""
-    if payload.source not in ("manual", "manual_ui", "confirmed_photo"):
-        _verify_token(x_api_token)
+def ingest_meter_reading(
+    payload: MeterReadingIn,
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_device_token: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Save a reading for the logged-in user OR from a user's NodeMCU/PZEM via X-Device-Token."""
     db = SlabGuardDB()
+    user = None
+    if x_device_token:
+        user = db.get_user_by_device_token(x_device_token)
+    if user is None:
+        user = _require_user(db, eg_session, authorization)
 
+    user_id = int(user["id"])
     if payload.cumulative_kwh is not None:
         new_kwh = float(payload.cumulative_kwh)
     elif payload.pulse_count is not None:
-        profile = db.get_profile()
-        latest = db.get_latest_meter_reading(since_date=profile.get("cycle_start_date") or None)
-        base_kwh = float(latest["cumulative_kwh"]) if latest else float(profile["cycle_start_kwh"])
+        latest = db.get_latest_meter_reading(since_date=user.get("cycle_start_date") or None, user_id=user_id)
+        base_kwh = float(latest["cumulative_kwh"]) if latest else float(user["cycle_start_kwh"])
         new_kwh = base_kwh + (payload.pulse_count / float(payload.imp_per_kwh))
     else:
         raise HTTPException(status_code=422, detail="Provide either `cumulative_kwh` or `pulse_count`.")
 
-    saved = db.add_meter_reading(cumulative_kwh=new_kwh, source=payload.source, notes=payload.notes)
+    saved = db.add_meter_reading(
+        cumulative_kwh=new_kwh,
+        source=payload.source,
+        notes=payload.notes,
+        user_id=user_id,
+    )
     return {"status": "recorded", "reading": saved}
 
 
 @app.delete("/api/reading/{reading_id}")
-def remove_meter_reading(reading_id: int) -> Dict[str, Any]:
+def remove_meter_reading(
+    reading_id: int,
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
     db = SlabGuardDB()
-    deleted = db.delete_meter_reading(reading_id)
+    user = _require_user(db, eg_session, authorization)
+    deleted = db.delete_meter_reading(reading_id, user_id=int(user["id"]))
     if not deleted:
         raise HTTPException(status_code=404, detail="Reading not found.")
     return {"status": "deleted", "id": reading_id}
@@ -359,15 +349,17 @@ async def ingest_meter_photo(
     file: UploadFile = File(...),
     auto_save: bool = True,
     rotate_deg: int = 0,
-    x_gemini_key: Optional[str] = Header(default=None),
+    eg_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    """Upload a meter photo or 30s video: enhances brightness/glare, reads kWh, and logs daily usage."""
+    """Enhance brightness/glare, read meter kWh, and save to the logged-in user's account."""
     db = SlabGuardDB()
-    profile = db.get_profile()
-    start_kwh = float(profile.get("cycle_start_kwh", 0.0))
-    cycle_start_date = str(profile.get("cycle_start_date", "") or "")
+    user = _require_user(db, eg_session, authorization)
+    user_id = int(user["id"])
+    start_kwh = float(user.get("cycle_start_kwh", 0.0))
+    cycle_start_date = str(user.get("cycle_start_date", "") or "")
 
-    latest = db.get_latest_meter_reading(since_date=cycle_start_date or None)
+    latest = db.get_latest_meter_reading(since_date=cycle_start_date or None, user_id=user_id)
     prev_kwh = float(latest["cumulative_kwh"]) if latest else start_kwh
 
     suffix = Path(file.filename or "meter.jpg").suffix or ".jpg"
@@ -377,7 +369,7 @@ async def ingest_meter_photo(
         tmp_path = Path(tmp.name)
 
     try:
-        result = read_meter_media(tmp_path, last_known_kwh=prev_kwh, api_key=x_gemini_key, rotate_deg=rotate_deg)
+        result = read_meter_media(tmp_path, last_known_kwh=prev_kwh, rotate_deg=rotate_deg)
     except RuntimeError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
     finally:
@@ -395,15 +387,15 @@ async def ingest_meter_photo(
         if prev_kwh > 0 and (raw_delta < -0.5 or raw_delta > 150.0):
             needs_confirmation = True
             warning_note = (
-                f"Detected {detected_val:g} kWh, which is a {raw_delta:+.1f} kWh jump from your "
-                f"previous reading ({prev_kwh:g} kWh). Check the enhanced photo, rotate if sideways, "
-                "or click Save Anyway."
+                f"Detected {detected_val:g} kWh ({raw_delta:+.1f} kWh from {prev_kwh:g} kWh). "
+                "Rotate if sideways, enter the exact reading below, or click Save Anyway."
             )
         elif auto_save:
             saved = db.add_meter_reading(
                 cumulative_kwh=detected_val,
                 source="photo",
-                notes="Auto-read from meter photo",
+                notes="Meter photo",
+                user_id=user_id,
             )
 
     return {
@@ -416,48 +408,3 @@ async def ingest_meter_photo(
         "enhanced_image_b64": result.enhanced_image_b64,
         "saved_reading": saved,
     }
-
-
-@app.get("/api/advice")
-def get_live_advice(city: Optional[str] = None, target_slab: Optional[int] = None) -> Dict[str, Any]:
-    db = SlabGuardDB()
-    profile = db.get_profile()
-    use_city = city or profile["city"]
-    use_slab = int(target_slab or profile["target_slab_units"])
-
-    cycle = db.get_current_cycle_units(billing_start_day=int(profile["billing_start_day"]))
-    days_left = max(1, int(cycle["days_left"]))
-
-    history_df = db.get_daily_usage_df()
-    forecaster = _load_or_train_forecaster(db)
-    weather_df = fetch_weather_forecast(city=use_city, days=days_left)
-    forecast_df = forecaster.forecast_days(history_df, weather_df)
-
-    tariff = PakistanTariffEngine()
-    advice = generate_slab_advice(
-        units_used_so_far=cycle["units_used"],
-        days_left=cycle["days_left"],
-        forecast_df=forecast_df,
-        tariff_engine=tariff,
-        target_slab=use_slab,
-    )
-    return {
-        "city": use_city,
-        "cycle": cycle,
-        "advice": advice,
-        "daily_forecast": forecast_df.to_dict(orient="records"),
-    }
-
-
-@app.post("/api/retrain")
-def retrain_models(x_api_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    _verify_token(x_api_token)
-    db = SlabGuardDB()
-    df = db.get_daily_usage_df()
-    if len(df) < 30:
-        raise HTTPException(status_code=400, detail="Need at least 30 daily records to retrain.")
-    forecaster = ElectricityForecaster()
-    metrics = forecaster.fit(df)
-    forecaster.save()
-    EnergyAnomalyDetector().fit(df).save()
-    return {"status": "retrained", "metrics": metrics.__dict__}

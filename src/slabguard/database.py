@@ -1,10 +1,13 @@
-"""SQLite database layer for meter readings, daily usage, and household profile."""
+"""SQLite database layer for ElectroGuard (multi-user accounts, sessions, meter readings & profiles)."""
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import date, datetime
+import hashlib
+import hmac
 from pathlib import Path
+import secrets
+import sqlite3
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -12,8 +15,22 @@ import pandas as pd
 from slabguard.config import DB_PATH, DEFAULT_CITY, DEFAULT_TARGET_SLAB, ensure_directories
 
 
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+    return f"{salt}${digest}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    if "$" not in stored_hash:
+        return False
+    salt, expected = stored_hash.split("$", 1)
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+    return hmac.compare_digest(actual, expected)
+
+
 class SlabGuardDB:
-    """Lightweight, production-safe SQLite store for Slab-Guard PK."""
+    """Lightweight, multi-user SQLite store for ElectroGuard."""
 
     def __init__(self, db_path: Path | str = DB_PATH) -> None:
         ensure_directories()
@@ -30,6 +47,29 @@ class SlabGuardDB:
         with self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    device_token TEXT NOT NULL UNIQUE,
+                    city TEXT NOT NULL DEFAULT 'Islamabad',
+                    billing_start_day INTEGER NOT NULL DEFAULT 1,
+                    target_slab_units INTEGER NOT NULL DEFAULT 200,
+                    cycle_start_kwh REAL NOT NULL DEFAULT 0.0,
+                    cycle_start_date TEXT NOT NULL DEFAULT '',
+                    is_configured INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS household_profile (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     city TEXT NOT NULL DEFAULT 'Islamabad',
@@ -44,6 +84,7 @@ class SlabGuardDB:
 
                 CREATE TABLE IF NOT EXISTS meter_readings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL DEFAULT 0,
                     recorded_at TEXT NOT NULL,
                     reading_date TEXT NOT NULL,
                     cumulative_kwh REAL NOT NULL,
@@ -63,10 +104,15 @@ class SlabGuardDB:
                 );
                 """
             )
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(household_profile)").fetchall()}
-            if "cycle_start_date" not in cols:
+            # Safe schema migrations for existing SQLite databases
+            mr_cols = {row["name"] for row in conn.execute("PRAGMA table_info(meter_readings)").fetchall()}
+            if "user_id" not in mr_cols:
+                conn.execute("ALTER TABLE meter_readings ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0")
+
+            hp_cols = {row["name"] for row in conn.execute("PRAGMA table_info(household_profile)").fetchall()}
+            if "cycle_start_date" not in hp_cols:
                 conn.execute("ALTER TABLE household_profile ADD COLUMN cycle_start_date TEXT NOT NULL DEFAULT ''")
-            if "is_configured" not in cols:
+            if "is_configured" not in hp_cols:
                 conn.execute("ALTER TABLE household_profile ADD COLUMN is_configured INTEGER NOT NULL DEFAULT 0")
 
             cur = conn.execute("SELECT COUNT(*) AS c FROM household_profile")
@@ -80,6 +126,152 @@ class SlabGuardDB:
                     """,
                     (DEFAULT_CITY, DEFAULT_TARGET_SLAB, datetime.now().isoformat(timespec="seconds")),
                 )
+
+    # ── Multi-User Accounts & Sessions ────────────────────────────────────────
+
+    def create_user(self, name: str, email: str, password: str) -> Dict[str, Any]:
+        clean_email = email.strip().lower()
+        clean_name = name.strip()
+        now = datetime.now().isoformat(timespec="seconds")
+        device_token = f"eg_{secrets.token_hex(12)}"
+        pw_hash = hash_password(password)
+        with self._connect() as conn:
+            existing = conn.execute("SELECT id FROM users WHERE email = ?", (clean_email,)).fetchone()
+            if existing is not None:
+                raise ValueError("An account with this email already exists.")
+            cur = conn.execute(
+                """
+                INSERT INTO users
+                (name, email, password_hash, device_token, city, billing_start_day,
+                 target_slab_units, cycle_start_kwh, cycle_start_date, is_configured, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, 0.0, '', 0, ?, ?)
+                """,
+                (clean_name, clean_email, pw_hash, device_token, DEFAULT_CITY, DEFAULT_TARGET_SLAB, now, now),
+            )
+            user_id = int(cur.lastrowid)
+        return self.get_user_by_id(user_id)  # type: ignore[return-value]
+
+    def authenticate_user(self, email: str, password: str) -> Optional[Dict[str, Any]]:
+        clean_email = email.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
+            if row is None or not verify_password(password, row["password_hash"]):
+                return None
+            return self._sanitize_user(dict(row))
+
+    def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            return self._sanitize_user(dict(row)) if row else None
+
+    def get_user_by_device_token(self, device_token: str) -> Optional[Dict[str, Any]]:
+        if not device_token:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE device_token = ?", (device_token.strip(),)).fetchone()
+            return self._sanitize_user(dict(row)) if row else None
+
+    def create_session(self, user_id: int) -> str:
+        token = secrets.token_urlsafe(32)
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, int(user_id), now))
+        return token
+
+    def get_user_by_session(self, token: str) -> Optional[Dict[str, Any]]:
+        if not token:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT u.* FROM sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token = ?
+                """,
+                (token.strip(),),
+            ).fetchone()
+            return self._sanitize_user(dict(row)) if row else None
+
+    def delete_session(self, token: str) -> None:
+        if not token:
+            return
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token.strip(),))
+
+    @staticmethod
+    def _sanitize_user(row: Dict[str, Any]) -> Dict[str, Any]:
+        row.pop("password_hash", None)
+        return row
+
+    def update_user_profile(
+        self,
+        user_id: int,
+        city: Optional[str] = None,
+        billing_start_day: Optional[int] = None,
+        target_slab_units: Optional[int] = None,
+        cycle_start_kwh: Optional[float] = None,
+        cycle_start_date: Optional[str] = None,
+        is_configured: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        current = self.get_user_by_id(user_id)
+        if not current:
+            raise ValueError("User not found.")
+
+        resolved_date = cycle_start_date if cycle_start_date is not None else current.get("cycle_start_date", "")
+        resolved_day = int(billing_start_day) if billing_start_day is not None else int(current["billing_start_day"])
+        if cycle_start_date:
+            try:
+                parsed = date.fromisoformat(cycle_start_date[:10])
+                resolved_date = parsed.isoformat()
+                if billing_start_day is None:
+                    resolved_day = min(parsed.day, 28)
+            except ValueError:
+                pass
+
+        updated = {
+            "id": int(user_id),
+            "city": city if city is not None else current["city"],
+            "billing_start_day": resolved_day,
+            "target_slab_units": int(target_slab_units) if target_slab_units is not None else current["target_slab_units"],
+            "cycle_start_kwh": float(cycle_start_kwh) if cycle_start_kwh is not None else current["cycle_start_kwh"],
+            "cycle_start_date": resolved_date,
+            "is_configured": int(bool(is_configured)) if is_configured is not None else int(current.get("is_configured", 0)),
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET city = :city,
+                    billing_start_day = :billing_start_day,
+                    target_slab_units = :target_slab_units,
+                    cycle_start_kwh = :cycle_start_kwh,
+                    cycle_start_date = :cycle_start_date,
+                    is_configured = :is_configured,
+                    updated_at = :updated_at
+                WHERE id = :id
+                """,
+                updated,
+            )
+        return self.get_user_by_id(user_id)  # type: ignore[return-value]
+
+    def reset_user_cycle(self, user_id: int) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM meter_readings WHERE user_id = ?", (int(user_id),))
+            conn.execute(
+                """
+                UPDATE users
+                SET cycle_start_kwh = 0.0,
+                    cycle_start_date = '',
+                    is_configured = 0,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (datetime.now().isoformat(timespec="seconds"), int(user_id)),
+            )
+        return self.get_user_by_id(user_id)  # type: ignore[return-value]
+
+    # ── Legacy Single-Profile Helpers (kept for tests/scripts) ────────────────
 
     def get_profile(self) -> Dict[str, Any]:
         with self._connect() as conn:
@@ -97,18 +289,8 @@ class SlabGuardDB:
         is_configured: Optional[bool] = None,
     ) -> Dict[str, Any]:
         current = self.get_profile()
-
         resolved_date = cycle_start_date if cycle_start_date is not None else current.get("cycle_start_date", "")
         resolved_day = int(billing_start_day) if billing_start_day is not None else int(current["billing_start_day"])
-        if cycle_start_date:
-            try:
-                parsed = date.fromisoformat(cycle_start_date[:10])
-                resolved_date = parsed.isoformat()
-                if billing_start_day is None:
-                    resolved_day = min(parsed.day, 28)
-            except ValueError:
-                pass
-
         updated = {
             "city": city if city is not None else current["city"],
             "billing_start_day": resolved_day,
@@ -123,41 +305,22 @@ class SlabGuardDB:
             conn.execute(
                 """
                 UPDATE household_profile
-                SET city = :city,
-                    billing_start_day = :billing_start_day,
-                    target_slab_units = :target_slab_units,
-                    meter_imp_per_kwh = :meter_imp_per_kwh,
-                    cycle_start_kwh = :cycle_start_kwh,
-                    cycle_start_date = :cycle_start_date,
-                    is_configured = :is_configured,
-                    updated_at = :updated_at
+                SET city = :city, billing_start_day = :billing_start_day,
+                    target_slab_units = :target_slab_units, meter_imp_per_kwh = :meter_imp_per_kwh,
+                    cycle_start_kwh = :cycle_start_kwh, cycle_start_date = :cycle_start_date,
+                    is_configured = :is_configured, updated_at = :updated_at
                 WHERE id = 1
                 """,
                 updated,
             )
         return self.get_profile()
 
-    def clear_meter_readings(self) -> int:
-        with self._connect() as conn:
-            cur = conn.execute("DELETE FROM meter_readings")
-            return int(cur.rowcount)
+    # ── Meter Readings (Per-User Scoped) ──────────────────────────────────────
 
-    def reset_cycle(self) -> Dict[str, Any]:
-        """Clear saved meter readings and reset setup status for a fresh user or new cycle."""
+    def clear_meter_readings(self, user_id: int = 0) -> int:
         with self._connect() as conn:
-            conn.execute("DELETE FROM meter_readings")
-            conn.execute(
-                """
-                UPDATE household_profile
-                SET cycle_start_kwh = 0.0,
-                    cycle_start_date = '',
-                    is_configured = 0,
-                    updated_at = ?
-                WHERE id = 1
-                """,
-                (datetime.now().isoformat(timespec="seconds"),),
-            )
-        return self.get_profile()
+            cur = conn.execute("DELETE FROM meter_readings WHERE user_id = ?", (int(user_id),))
+            return int(cur.rowcount)
 
     def add_meter_reading(
         self,
@@ -165,12 +328,14 @@ class SlabGuardDB:
         source: str = "manual",
         recorded_at: Optional[str] = None,
         notes: str = "",
+        user_id: int = 0,
     ) -> Dict[str, Any]:
         ts = recorded_at or datetime.now().isoformat(timespec="seconds")
         reading_date = ts[:10]
         with self._connect() as conn:
             prev = conn.execute(
-                "SELECT cumulative_kwh, reading_date FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT 1"
+                "SELECT cumulative_kwh, reading_date FROM meter_readings WHERE user_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                (int(user_id),),
             ).fetchone()
             delta_kwh = None
             if prev is not None and cumulative_kwh >= prev["cumulative_kwh"]:
@@ -178,14 +343,15 @@ class SlabGuardDB:
 
             cur = conn.execute(
                 """
-                INSERT INTO meter_readings (recorded_at, reading_date, cumulative_kwh, source, notes)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO meter_readings (user_id, recorded_at, reading_date, cumulative_kwh, source, notes)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (ts, reading_date, float(cumulative_kwh), source, notes),
+                (int(user_id), ts, reading_date, float(cumulative_kwh), source, notes),
             )
             reading_id = cur.lastrowid
         return {
             "id": reading_id,
+            "user_id": int(user_id),
             "recorded_at": ts,
             "reading_date": reading_date,
             "cumulative_kwh": round(float(cumulative_kwh), 3),
@@ -193,40 +359,48 @@ class SlabGuardDB:
             "source": source,
         }
 
-    def get_latest_meter_reading(self, since_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def get_latest_meter_reading(self, since_date: Optional[str] = None, user_id: int = 0) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             if since_date:
                 row = conn.execute(
-                    "SELECT * FROM meter_readings WHERE reading_date >= ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
-                    (since_date[:10],),
+                    "SELECT * FROM meter_readings WHERE user_id = ? AND reading_date >= ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                    (int(user_id), since_date[:10]),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT * FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT 1"
+                    "SELECT * FROM meter_readings WHERE user_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                    (int(user_id),),
                 ).fetchone()
             return dict(row) if row else None
 
-    def delete_meter_reading(self, reading_id: int) -> bool:
+    def delete_meter_reading(self, reading_id: int, user_id: Optional[int] = None) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM meter_readings WHERE id = ?", (int(reading_id),))
+            if user_id is not None:
+                cur = conn.execute(
+                    "DELETE FROM meter_readings WHERE id = ? AND user_id = ?",
+                    (int(reading_id), int(user_id)),
+                )
+            else:
+                cur = conn.execute("DELETE FROM meter_readings WHERE id = ?", (int(reading_id),))
             return cur.rowcount > 0
 
-    def list_meter_readings(self, limit: int = 50, since_date: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_meter_readings(self, limit: int = 50, since_date: Optional[str] = None, user_id: int = 0) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             if since_date:
                 rows = conn.execute(
-                    "SELECT * FROM meter_readings WHERE reading_date >= ? ORDER BY recorded_at DESC, id DESC LIMIT ?",
-                    (since_date[:10], limit),
+                    "SELECT * FROM meter_readings WHERE user_id = ? AND reading_date >= ? ORDER BY recorded_at DESC, id DESC LIMIT ?",
+                    (int(user_id), since_date[:10], limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM meter_readings ORDER BY recorded_at DESC, id DESC LIMIT ?",
-                    (limit,),
+                    "SELECT * FROM meter_readings WHERE user_id = ? ORDER BY recorded_at DESC, id DESC LIMIT ?",
+                    (int(user_id), limit),
                 ).fetchall()
             return [dict(r) for r in rows]
 
+    # ── ML Daily Usage Table ──────────────────────────────────────────────────
+
     def upsert_daily_usage_df(self, df: pd.DataFrame) -> int:
-        """Bulk insert or update daily usage + weather records."""
         required = {"usage_date", "units_kwh", "temp_max_c", "temp_min_c", "humidity_pct"}
         missing = required - set(df.columns)
         if missing:
@@ -278,7 +452,6 @@ class SlabGuardDB:
         return df
 
     def get_current_cycle_units(self, billing_start_day: int = 1, today: Optional[date] = None) -> Dict[str, Any]:
-        """Compute units consumed so far in the active billing cycle and days left."""
         today = today or date.today()
         if today.day >= billing_start_day:
             cycle_start = today.replace(day=min(billing_start_day, 28))
