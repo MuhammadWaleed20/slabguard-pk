@@ -92,12 +92,14 @@
       </div>
     </header>
 
-    <!-- VIEW 1: MULTI-USER LOGIN / REGISTER -->
+    <!-- VIEW 1: MULTI-USER LOGIN / REGISTER / RECOVER PASSWORD -->
     <section id="authView" class="mx-auto hidden max-w-md py-6">
       <div class="surface-card overflow-hidden rounded-2xl">
         <div class="h-1.5 w-full" style="background-color: var(--accent);"></div>
         <div class="p-6 sm:p-8">
-          <div class="mb-6 grid grid-cols-2 rounded-xl p-1" style="background-color: var(--bg-soft);">
+
+          <!-- Tabs (Login / Create Account) -->
+          <div id="authTabs" class="mb-6 grid grid-cols-2 rounded-xl p-1" style="background-color: var(--bg-soft);">
             <button id="tabLogin" type="button" class="rounded-lg bg-white py-2 text-xs font-semibold shadow-sm" style="color: var(--text-primary);">
               Log In
             </button>
@@ -107,6 +109,7 @@
           </div>
 
           <div id="authError" class="mb-4 hidden rounded-xl px-3.5 py-2.5 text-xs font-medium" style="background-color: var(--danger-bg); color: var(--danger);"></div>
+          <div id="authInfo" class="mb-4 hidden rounded-xl px-3.5 py-2.5 text-xs font-medium" style="background-color: var(--sage-bg); color: var(--sage);"></div>
 
           <!-- Login Form -->
           <form id="loginForm" class="space-y-4">
@@ -115,7 +118,12 @@
               <input id="loginEmail" type="email" required placeholder="you@example.com" class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
             </div>
             <div>
-              <label for="loginPassword" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">Password</label>
+              <div class="mb-1.5 flex items-center justify-between">
+                <label for="loginPassword" class="block text-xs font-semibold" style="color: var(--text-secondary);">Password</label>
+                <button id="openRecoverBtn" type="button" class="text-xs font-semibold hover:underline" style="color: var(--accent);">
+                  Forgot password?
+                </button>
+              </div>
               <input id="loginPassword" type="password" required placeholder="Enter your password" class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
             </div>
             <button type="submit" class="btn-primary w-full rounded-xl py-3 text-sm font-semibold">
@@ -141,6 +149,82 @@
               Create Account
             </button>
           </form>
+
+          <!-- Continue with Google -->
+          <div id="googleAuthSection" class="mt-5">
+            <div class="relative mb-4 flex items-center justify-center">
+              <div class="w-full border-t" style="border-color: var(--border-warm);"></div>
+              <span class="bg-white px-3 text-xs font-medium" style="color: var(--text-muted);">or</span>
+              <div class="w-full border-t" style="border-color: var(--border-warm);"></div>
+            </div>
+
+            <!-- Official Google Identity Services button mounts here when GOOGLE_CLIENT_ID is set -->
+            <div id="googleBtnContainer" class="flex justify-center"></div>
+
+            <!-- Clean fallback button when GOOGLE_CLIENT_ID is not configured yet -->
+            <button id="googleFallbackBtn" type="button" class="btn-secondary hidden w-full items-center justify-center gap-2.5 rounded-xl py-2.5 text-sm font-semibold">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+                <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+              </svg>
+              <span>Continue with Google</span>
+            </button>
+          </div>
+
+          <!-- Recover Password Panel (2-step) -->
+          <div id="recoverPanel" class="hidden space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-base font-bold" style="color: var(--text-primary);">Recover Password</h2>
+              <button id="backToLoginBtn" type="button" class="text-xs font-semibold hover:underline" style="color: var(--text-secondary);">
+                &larr; Back to Log In
+              </button>
+            </div>
+
+            <!-- Step 1: Request 6-digit code -->
+            <form id="forgotForm" class="space-y-4">
+              <p class="text-xs" style="color: var(--text-secondary);">
+                Enter your account email and we'll generate a 6-digit reset code valid for 15 minutes.
+              </p>
+              <div>
+                <label for="forgotEmail" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">Account Email</label>
+                <input id="forgotEmail" type="email" required placeholder="you@example.com" class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
+              </div>
+              <button id="sendCodeBtn" type="submit" class="btn-primary w-full rounded-xl py-3 text-sm font-semibold">
+                Send Reset Code
+              </button>
+            </form>
+
+            <!-- Step 2: Enter 6-digit code + new password -->
+            <form id="resetForm" class="hidden space-y-4">
+              <div id="demoCodeBox" class="hidden rounded-xl p-3 text-center" style="background-color: var(--amber-bg); border: 1px solid #EED09D; color: #7C4A08;">
+                <p class="text-xs font-medium">Your 15-minute reset code</p>
+                <p id="demoCodeValue" class="mt-1 text-xl font-bold tracking-[0.25em] tabular"></p>
+              </div>
+              <div>
+                <label for="resetEmail" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">Email</label>
+                <input id="resetEmail" type="email" required class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
+              </div>
+              <div>
+                <label for="resetCode" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">6-Digit Reset Code</label>
+                <input id="resetCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="123456"
+                  class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm tracking-widest tabular" />
+              </div>
+              <div>
+                <label for="resetNewPassword" class="mb-1.5 block text-xs font-semibold" style="color: var(--text-secondary);">New Password</label>
+                <input id="resetNewPassword" type="password" minlength="6" required placeholder="At least 6 characters"
+                  class="warm-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
+              </div>
+              <button id="confirmResetBtn" type="submit" class="btn-primary w-full rounded-xl py-3 text-sm font-semibold">
+                Update Password &amp; Log In
+              </button>
+              <button id="requestAgainBtn" type="button" class="w-full text-center text-xs font-semibold hover:underline" style="color: var(--text-muted);">
+                Send a new code
+              </button>
+            </form>
+          </div>
+
         </div>
       </div>
     </section>
@@ -342,6 +426,7 @@
   <script>
     let currentRotateDeg = 0;
     let authToken = localStorage.getItem("eg_token") || "";
+    let googleInitDone = false;
 
     function authHeaders(extra = {}) {
       const h = { ...extra };
@@ -372,6 +457,7 @@
       nav.classList.toggle("hidden", !loggedIn);
       nav.classList.toggle("flex", loggedIn);
       document.getElementById("toggleSettingsBtn").classList.toggle("hidden", viewId !== "dashboardView");
+      if (viewId === "authView") initGoogleSignIn();
     }
 
     function showAuthError(msg) {
@@ -381,27 +467,206 @@
       el.classList.remove("hidden");
     }
 
-    // Auth Tabs
-    document.getElementById("tabLogin").addEventListener("click", () => {
-      document.getElementById("loginForm").classList.remove("hidden");
-      document.getElementById("registerForm").classList.add("hidden");
-      document.getElementById("tabLogin").className = "rounded-lg bg-white py-2 text-xs font-semibold shadow-sm";
-      document.getElementById("tabRegister").className = "rounded-lg py-2 text-xs font-semibold";
+    function showAuthInfo(msg) {
+      const el = document.getElementById("authInfo");
+      if (!msg) { el.classList.add("hidden"); return; }
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    }
+
+    function switchAuthMode(mode) {
       showAuthError("");
+      showAuthInfo("");
+      const isRecover = mode === "recover";
+      document.getElementById("authTabs").classList.toggle("hidden", isRecover);
+      document.getElementById("googleAuthSection").classList.toggle("hidden", isRecover);
+      document.getElementById("recoverPanel").classList.toggle("hidden", !isRecover);
+
+      document.getElementById("loginForm").classList.toggle("hidden", mode !== "login");
+      document.getElementById("registerForm").classList.toggle("hidden", mode !== "register");
+
+      if (mode === "login") {
+        document.getElementById("tabLogin").className = "rounded-lg bg-white py-2 text-xs font-semibold shadow-sm";
+        document.getElementById("tabRegister").className = "rounded-lg py-2 text-xs font-semibold";
+      } else if (mode === "register") {
+        document.getElementById("tabRegister").className = "rounded-lg bg-white py-2 text-xs font-semibold shadow-sm";
+        document.getElementById("tabLogin").className = "rounded-lg py-2 text-xs font-semibold";
+      } else if (mode === "recover") {
+        document.getElementById("forgotForm").classList.remove("hidden");
+        document.getElementById("resetForm").classList.add("hidden");
+        document.getElementById("demoCodeBox").classList.add("hidden");
+        const loginEmailVal = document.getElementById("loginEmail").value.trim();
+        if (loginEmailVal) document.getElementById("forgotEmail").value = loginEmailVal;
+      }
+    }
+
+    // Auth Tabs & Recover Navigation
+    document.getElementById("tabLogin").addEventListener("click", () => switchAuthMode("login"));
+    document.getElementById("tabRegister").addEventListener("click", () => switchAuthMode("register"));
+    document.getElementById("openRecoverBtn").addEventListener("click", () => switchAuthMode("recover"));
+    document.getElementById("backToLoginBtn").addEventListener("click", () => switchAuthMode("login"));
+    document.getElementById("requestAgainBtn").addEventListener("click", () => {
+      showAuthError("");
+      showAuthInfo("");
+      document.getElementById("forgotForm").classList.remove("hidden");
+      document.getElementById("resetForm").classList.add("hidden");
+      document.getElementById("demoCodeBox").classList.add("hidden");
     });
 
-    document.getElementById("tabRegister").addEventListener("click", () => {
-      document.getElementById("registerForm").classList.remove("hidden");
-      document.getElementById("loginForm").classList.add("hidden");
-      document.getElementById("tabRegister").className = "rounded-lg bg-white py-2 text-xs font-semibold shadow-sm";
-      document.getElementById("tabLogin").className = "rounded-lg py-2 text-xs font-semibold";
+    // Google Identity Services Integration
+    async function handleGoogleCredential(response) {
       showAuthError("");
+      showAuthInfo("");
+      try {
+        const res = await fetch("/api/auth/google", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ credential: response.credential }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showAuthError(data.detail || "Google sign-in failed.");
+          return;
+        }
+        authToken = data.token;
+        localStorage.setItem("eg_token", authToken);
+        showToast("Signed in with Google!");
+        loadDashboard();
+      } catch (err) {
+        showAuthError("Could not complete Google sign-in. Please try again.");
+      }
+    }
+
+    async function initGoogleSignIn() {
+      if (googleInitDone) return;
+      googleInitDone = true;
+      const fallbackBtn = document.getElementById("googleFallbackBtn");
+      const container = document.getElementById("googleBtnContainer");
+
+      try {
+        const res = await fetch("/api/auth/config");
+        const cfg = await res.json();
+        const clientId = (cfg.google_client_id || "").trim();
+
+        if (!clientId) {
+          fallbackBtn.classList.remove("hidden");
+          fallbackBtn.classList.add("flex");
+          return;
+        }
+
+        const script = document.createElement("script");
+        script.src = "https://accounts.google.com/gsi/client";
+        script.async = true;
+        script.defer = true;
+        script.onload = () => {
+          if (window.google && window.google.accounts && window.google.accounts.id) {
+            window.google.accounts.id.initialize({
+              client_id: clientId,
+              callback: handleGoogleCredential,
+            });
+            window.google.accounts.id.renderButton(container, {
+              theme: "outline",
+              size: "large",
+              text: "continue_with",
+              shape: "rectangular",
+              width: 340,
+            });
+          }
+        };
+        document.head.appendChild(script);
+      } catch {
+        fallbackBtn.classList.remove("hidden");
+        fallbackBtn.classList.add("flex");
+      }
+    }
+
+    document.getElementById("googleFallbackBtn").addEventListener("click", () => {
+      showAuthError("");
+      showAuthInfo("To enable Continue with Google, add GOOGLE_CLIENT_ID in your .env file (or Render Environment Variables) and restart.");
+    });
+
+    // Forgot Password — Step 1
+    document.getElementById("forgotForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      showAuthError("");
+      showAuthInfo("");
+      const btn = document.getElementById("sendCodeBtn");
+      const email = document.getElementById("forgotEmail").value.trim();
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await fetch("/api/auth/forgot-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showAuthError(data.detail || "Could not start password recovery.");
+          return;
+        }
+        showAuthInfo(data.message || "Reset code generated.");
+        document.getElementById("resetEmail").value = email;
+        document.getElementById("resetCode").value = "";
+        document.getElementById("resetNewPassword").value = "";
+
+        if (data.demo_code) {
+          document.getElementById("demoCodeValue").textContent = data.demo_code;
+          document.getElementById("demoCodeBox").classList.remove("hidden");
+        } else {
+          document.getElementById("demoCodeBox").classList.add("hidden");
+        }
+
+        document.getElementById("forgotForm").classList.add("hidden");
+        document.getElementById("resetForm").classList.remove("hidden");
+      } catch {
+        showAuthError("Network error while requesting reset code.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send Reset Code";
+      }
+    });
+
+    // Reset Password — Step 2
+    document.getElementById("resetForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      showAuthError("");
+      const btn = document.getElementById("confirmResetBtn");
+      btn.disabled = true;
+      btn.textContent = "Updating...";
+      try {
+        const res = await fetch("/api/auth/reset-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("resetEmail").value.trim(),
+            code: document.getElementById("resetCode").value.trim(),
+            new_password: document.getElementById("resetNewPassword").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showAuthError(data.detail || "Invalid or expired reset code.");
+          return;
+        }
+        authToken = data.token;
+        localStorage.setItem("eg_token", authToken);
+        switchAuthMode("login");
+        showToast("Password updated!");
+        loadDashboard();
+      } catch {
+        showAuthError("Could not update password. Please try again.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Update Password & Log In";
+      }
     });
 
     // Register
     document.getElementById("registerForm").addEventListener("submit", async e => {
       e.preventDefault();
       showAuthError("");
+      showAuthInfo("");
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -423,6 +688,7 @@
     document.getElementById("loginForm").addEventListener("submit", async e => {
       e.preventDefault();
       showAuthError("");
+      showAuthInfo("");
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -445,6 +711,7 @@
       authToken = "";
       localStorage.removeItem("eg_token");
       document.getElementById("settingsPanel").classList.add("hidden");
+      switchAuthMode("login");
       showView("authView");
     });
 

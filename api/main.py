@@ -1,9 +1,12 @@
-"""ElectroGuard — Multi-User FastAPI Backend for Simple Electricity Usage & Hardware Tracking."""
+"""ElectroGuard — Multi-User FastAPI Backend with Google Sign-In, Password Recovery, PostgreSQL & Hardware Ingestion."""
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
+from email.message import EmailMessage
+import os
 from pathlib import Path
+import smtplib
 import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -11,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Cookie, FastAPI, File, Header, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+import requests
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
@@ -27,7 +31,7 @@ SESSION_COOKIE = "eg_session"
 app = FastAPI(
     title="ElectroGuard",
     description="Simple multi-user electricity usage & protected-slab tracker.",
-    version="3.0.0",
+    version="3.2.0",
 )
 
 
@@ -40,6 +44,20 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(..., min_length=5, max_length=120)
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class GoogleAuthIn(BaseModel):
+    credential: str = Field(..., min_length=20)
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+
+
+class ResetPasswordIn(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    code: str = Field(..., min_length=6, max_length=6)
+    new_password: str = Field(..., min_length=6, max_length=128)
 
 
 class ProfileUpdateIn(BaseModel):
@@ -55,6 +73,16 @@ class MeterReadingIn(BaseModel):
     imp_per_kwh: int = Field(3200, ge=100)
     source: str = Field("manual")
     notes: str = ""
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 30,
+    )
 
 
 def _extract_session_token(
@@ -78,6 +106,32 @@ def _require_user(
     if not user:
         raise HTTPException(status_code=401, detail="Please log in to continue.")
     return user
+
+
+def _send_reset_email(to_email: str, code: str) -> bool:
+    """Send 6-digit password recovery code via SMTP (e.g. Gmail App Password) if configured."""
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    smtp_from = os.getenv("SMTP_FROM", smtp_user).strip()
+
+    if not smtp_user or not smtp_pass:
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = "ElectroGuard — Password Reset Code"
+    msg["From"] = smtp_from
+    msg["To"] = to_email
+    msg.set_content(
+        f"Your ElectroGuard password reset code is: {code}\n\n"
+        "This code expires in 15 minutes. If you did not request a password reset, you can ignore this email."
+    )
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+        server.starttls()
+        server.login(smtp_user, smtp_pass)
+        server.send_message(msg)
+    return True
 
 
 def _compute_cycle_window(cycle_start_date: str, billing_start_day: int) -> Tuple[int, int]:
@@ -112,9 +166,19 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "service": "electroguard",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "database": db.backend,
+        "google_auth_enabled": bool(os.getenv("GOOGLE_CLIENT_ID", "").strip()),
+        "smtp_enabled": bool(os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip()),
         "model_ready": MODEL_BUNDLE_PATH.exists(),
+    }
+
+
+@app.get("/api/auth/config")
+def get_auth_config() -> Dict[str, Any]:
+    return {
+        "google_client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip(),
+        "smtp_enabled": bool(os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip()),
     }
 
 
@@ -131,13 +195,7 @@ def register_user(payload: RegisterIn, response: Response) -> Dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     token = db.create_session(user["id"])
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=60 * 60 * 24 * 30,
-    )
+    _set_session_cookie(response, token)
     return {"status": "registered", "token": token, "user": user}
 
 
@@ -149,14 +207,97 @@ def login_user(payload: LoginIn, response: Response) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
 
     token = db.create_session(user["id"])
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=60 * 60 * 24 * 30,
-    )
+    _set_session_cookie(response, token)
     return {"status": "logged_in", "token": token, "user": user}
+
+
+@app.post("/api/auth/google")
+def google_sign_in(payload: GoogleAuthIn, response: Response) -> Dict[str, Any]:
+    """Verify Google Identity Services ID token server-side and log in or register the user."""
+    google_client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    if not google_client_id:
+        raise HTTPException(status_code=503, detail="Google Sign-In is not configured on this server yet.")
+
+    try:
+        resp = requests.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": payload.credential},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            raise HTTPException(status_code=401, detail="Invalid Google sign-in token.")
+        info = resp.json()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not verify Google token.") from exc
+
+    if info.get("aud") != google_client_id:
+        raise HTTPException(status_code=401, detail="Google token client ID mismatch.")
+    if str(info.get("email_verified", "")).lower() != "true":
+        raise HTTPException(status_code=401, detail="Google email is not verified.")
+
+    email = str(info.get("email", "")).strip().lower()
+    name = str(info.get("name") or email.split("@")[0]).strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="Google account did not return an email.")
+
+    db = SlabGuardDB()
+    user = db.find_or_create_google_user(name=name, email=email)
+    token = db.create_session(user["id"])
+    _set_session_cookie(response, token)
+    return {"status": "logged_in", "token": token, "user": user}
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(payload: ForgotPasswordIn) -> Dict[str, Any]:
+    """Generate a 6-digit password reset code (15-min expiry) and email via SMTP if configured."""
+    db = SlabGuardDB()
+    code = db.create_password_reset_code(payload.email)
+    if not code:
+        # Generic response to avoid exposing whether an email exists when SMTP is active
+        return {
+            "status": "sent",
+            "message": "If an account exists for that email, a 6-digit reset code has been generated.",
+            "email_sent": False,
+        }
+
+    email_sent = False
+    try:
+        email_sent = _send_reset_email(payload.email.strip().lower(), code)
+    except Exception:
+        email_sent = False
+
+    if email_sent:
+        return {
+            "status": "sent",
+            "message": "We sent a 6-digit reset code to your email. Enter it below within 15 minutes.",
+            "email_sent": True,
+        }
+
+    # Instant fallback when SMTP_USER/SMTP_PASS are not configured yet so recovery still works
+    return {
+        "status": "sent",
+        "message": "Email sending (SMTP) is not configured yet — use this 15-minute reset code below:",
+        "email_sent": False,
+        "demo_code": code,
+    }
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(payload: ResetPasswordIn, response: Response) -> Dict[str, Any]:
+    db = SlabGuardDB()
+    user = db.verify_and_reset_password(
+        email=payload.email,
+        code=payload.code,
+        new_password=payload.new_password,
+    )
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid or expired 6-digit reset code.")
+
+    token = db.create_session(user["id"])
+    _set_session_cookie(response, token)
+    return {"status": "password_reset", "token": token, "user": user}
 
 
 @app.post("/api/auth/logout")
@@ -304,7 +445,6 @@ def ingest_meter_reading(
     authorization: Optional[str] = Header(default=None),
     x_device_token: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    """Save a reading for the logged-in user OR from a user's NodeMCU/PZEM via X-Device-Token."""
     db = SlabGuardDB()
     user = None
     if x_device_token:
@@ -354,7 +494,6 @@ async def ingest_meter_photo(
     eg_session: Optional[str] = Cookie(default=None),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    """Enhance brightness/glare, read meter kWh, and save to the logged-in user's account."""
     db = SlabGuardDB()
     user = _require_user(db, eg_session, authorization)
     user_id = int(user["id"])

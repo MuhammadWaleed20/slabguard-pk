@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import hmac
 import os
@@ -31,12 +31,15 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+def _hash_code(code: str) -> str:
+    return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
+
+
 class SlabGuardDB:
     """Production PostgreSQL (via DATABASE_URL) + local SQLite store for ElectroGuard."""
 
     def __init__(self, db_path: Path | str | None = None, database_url: Optional[str] = None) -> None:
         ensure_directories()
-        # Explicit db_path argument always forces SQLite (keeps unit tests isolated)
         if db_path is not None:
             self.database_url = ""
             self.db_path = Path(db_path)
@@ -96,6 +99,7 @@ class SlabGuardDB:
                     name TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
+                    auth_provider TEXT NOT NULL DEFAULT 'email',
                     device_token TEXT NOT NULL UNIQUE,
                     city TEXT NOT NULL DEFAULT 'Islamabad',
                     billing_start_day INTEGER NOT NULL DEFAULT 1,
@@ -108,9 +112,23 @@ class SlabGuardDB:
                 )
                 """,
                 """
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'email'
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY,
                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS password_resets (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    email TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 )
                 """,
@@ -177,6 +195,7 @@ class SlabGuardDB:
                     name TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
+                    auth_provider TEXT NOT NULL DEFAULT 'email',
                     device_token TEXT NOT NULL UNIQUE,
                     city TEXT NOT NULL DEFAULT 'Islamabad',
                     billing_start_day INTEGER NOT NULL DEFAULT 1,
@@ -191,6 +210,17 @@ class SlabGuardDB:
                 CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY,
                     user_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS password_resets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    email TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
@@ -229,6 +259,9 @@ class SlabGuardDB:
                 );
                 """
             )
+            u_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "auth_provider" not in u_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'email'")
             mr_cols = {row["name"] for row in conn.execute("PRAGMA table_info(meter_readings)").fetchall()}
             if "user_id" not in mr_cols:
                 conn.execute("ALTER TABLE meter_readings ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0")
@@ -250,9 +283,9 @@ class SlabGuardDB:
                     (DEFAULT_CITY, DEFAULT_TARGET_SLAB, datetime.now().isoformat(timespec="seconds")),
                 )
 
-    # ── Multi-User Accounts & Sessions ────────────────────────────────────────
+    # ── Multi-User Accounts, Google Sign-In & Password Recovery ───────────────
 
-    def create_user(self, name: str, email: str, password: str) -> Dict[str, Any]:
+    def create_user(self, name: str, email: str, password: str, auth_provider: str = "email") -> Dict[str, Any]:
         clean_email = email.strip().lower()
         clean_name = name.strip()
         now = datetime.now().isoformat(timespec="seconds")
@@ -267,12 +300,12 @@ class SlabGuardDB:
                     conn,
                     """
                     INSERT INTO users
-                    (name, email, password_hash, device_token, city, billing_start_day,
+                    (name, email, password_hash, auth_provider, device_token, city, billing_start_day,
                      target_slab_units, cycle_start_kwh, cycle_start_date, is_configured, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 1, ?, 0.0, '', 0, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0.0, '', 0, ?, ?)
                     RETURNING id
                     """,
-                    (clean_name, clean_email, pw_hash, device_token, DEFAULT_CITY, DEFAULT_TARGET_SLAB, now, now),
+                    (clean_name, clean_email, pw_hash, auth_provider, device_token, DEFAULT_CITY, DEFAULT_TARGET_SLAB, now, now),
                 ).fetchone()
                 user_id = int(row["id"])
             else:
@@ -280,14 +313,28 @@ class SlabGuardDB:
                     conn,
                     """
                     INSERT INTO users
-                    (name, email, password_hash, device_token, city, billing_start_day,
+                    (name, email, password_hash, auth_provider, device_token, city, billing_start_day,
                      target_slab_units, cycle_start_kwh, cycle_start_date, is_configured, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 1, ?, 0.0, '', 0, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0.0, '', 0, ?, ?)
                     """,
-                    (clean_name, clean_email, pw_hash, device_token, DEFAULT_CITY, DEFAULT_TARGET_SLAB, now, now),
+                    (clean_name, clean_email, pw_hash, auth_provider, device_token, DEFAULT_CITY, DEFAULT_TARGET_SLAB, now, now),
                 )
                 user_id = int(cur.lastrowid)
         return self.get_user_by_id(user_id)  # type: ignore[return-value]
+
+    def find_or_create_google_user(self, name: str, email: str) -> Dict[str, Any]:
+        clean_email = email.strip().lower()
+        with self._connect() as conn:
+            row = self._execute(conn, "SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
+            if row is not None:
+                return self._sanitize_user(dict(row))
+        # New Google user: generate a high-entropy placeholder password
+        return self.create_user(
+            name=name.strip() or clean_email.split("@")[0],
+            email=clean_email,
+            password=secrets.token_urlsafe(24),
+            auth_provider="google",
+        )
 
     def authenticate_user(self, email: str, password: str) -> Optional[Dict[str, Any]]:
         clean_email = email.strip().lower()
@@ -296,6 +343,61 @@ class SlabGuardDB:
             if row is None or not verify_password(password, row["password_hash"]):
                 return None
             return self._sanitize_user(dict(row))
+
+    def create_password_reset_code(self, email: str, ttl_minutes: int = 15) -> Optional[str]:
+        """Generate a 6-digit reset code for an existing user and store its SHA-256 hash."""
+        clean_email = email.strip().lower()
+        with self._connect() as conn:
+            user = self._execute(conn, "SELECT id FROM users WHERE email = ?", (clean_email,)).fetchone()
+            if user is None:
+                return None
+            code = f"{secrets.randbelow(900000) + 100000}"
+            now = datetime.now()
+            expires = (now + timedelta(minutes=ttl_minutes)).isoformat(timespec="seconds")
+            # Mark prior unused codes for this user as used
+            self._execute(conn, "UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0", (int(user["id"]),))
+            self._execute(
+                conn,
+                """
+                INSERT INTO password_resets (user_id, email, code_hash, expires_at, used, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (int(user["id"]), clean_email, _hash_code(code), expires, now.isoformat(timespec="seconds")),
+            )
+            return code
+
+    def verify_and_reset_password(self, email: str, code: str, new_password: str) -> Optional[Dict[str, Any]]:
+        clean_email = email.strip().lower()
+        code_h = _hash_code(code)
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        with self._connect() as conn:
+            row = self._execute(
+                conn,
+                """
+                SELECT * FROM password_resets
+                WHERE email = ? AND used = 0
+                ORDER BY id DESC LIMIT 1
+                """,
+                (clean_email,),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["expires_at"] < now_iso:
+                return None
+            if not hmac.compare_digest(str(row["code_hash"]), code_h):
+                return None
+
+            user_id = int(row["user_id"])
+            new_hash = hash_password(new_password)
+            self._execute(conn, "UPDATE password_resets SET used = 1 WHERE id = ?", (int(row["id"]),))
+            self._execute(
+                conn,
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (new_hash, now_iso, user_id),
+            )
+            # Clear old sessions on password reset for security
+            self._execute(conn, "DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        return self.get_user_by_id(user_id)
 
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
