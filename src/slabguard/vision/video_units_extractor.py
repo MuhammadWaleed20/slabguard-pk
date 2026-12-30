@@ -1,17 +1,9 @@
-"""Smart Video Units Extractor — Isolates ONLY the Total kWh Units Frame from Cycling Meter Videos.
-
-Uses the user's trained Stage-1 YOLOv8n ONNX LCD detector (`models/yolov8n_lcd_best.onnx`)
-via lightweight `onnxruntime` (Render Free Tier friendly, <150 MB RAM, CPU-only) with
-automatic OpenCV fallback, orientation detection, sharpness scoring, and kWh/OBIS filtering.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import shutil
 from typing import Any, List, Optional, Tuple
-
 import cv2
 import numpy as np
 
@@ -20,6 +12,7 @@ DEFAULT_YOLO_ONNX = PROJECT_ROOT / "models" / "yolov8n_lcd_best.onnx"
 
 _ORT_SESSION: Any = None
 _ORT_LOADED_PATH: Optional[str] = None
+_HAS_TESSERACT: Optional[bool] = None
 
 
 @dataclass
@@ -35,6 +28,13 @@ class ExtractedUnitsFrame:
     distinct_frames: List[Tuple[float, np.ndarray, np.ndarray]]  # (ts, frame, crop)
 
 
+def _has_tesseract() -> bool:
+    global _HAS_TESSERACT
+    if _HAS_TESSERACT is None:
+        _HAS_TESSERACT = shutil.which("tesseract") is not None
+    return _HAS_TESSERACT
+
+
 def _get_ort_session(onnx_path: Path = DEFAULT_YOLO_ONNX) -> Any:
     """Lazily load YOLOv8n ONNX session if weights exist and onnxruntime is installed."""
     global _ORT_SESSION, _ORT_LOADED_PATH
@@ -45,7 +45,10 @@ def _get_ort_session(onnx_path: Path = DEFAULT_YOLO_ONNX) -> Any:
         return _ORT_SESSION
     try:
         import onnxruntime as ort
-        _ORT_SESSION = ort.InferenceSession(path_str, providers=["CPUExecutionProvider"])
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        _ORT_SESSION = ort.InferenceSession(path_str, sess_options=opts, providers=["CPUExecutionProvider"])
         _ORT_LOADED_PATH = path_str
         return _ORT_SESSION
     except Exception:
@@ -73,11 +76,11 @@ def detect_lcd_box_onnx(
     canvas[pad_h : pad_h + nh, pad_w : pad_w + nw] = resized
 
     blob = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-    blob = np.transpose(blob, (2, 0, 1))[None, ...]  # (1, 3, 416, 416)
+    blob = np.transpose(blob, (2, 0, 1))[None, ...]
 
     input_name = sess.get_inputs()[0].name
-    out = sess.run(None, {input_name: blob})[0]  # (1, 5, 3549)
-    preds = out[0].T  # (3549, 5) -> cx, cy, bw, bh, conf
+    out = sess.run(None, {input_name: blob})[0]
+    preds = out[0].T
     confs = preds[:, 4]
     best_idx = int(np.argmax(confs))
     best_conf = float(confs[best_idx])
@@ -85,15 +88,10 @@ def detect_lcd_box_onnx(
         return None, best_conf
 
     cx, cy, bw, bh = preds[best_idx, :4]
-    x1 = int(round((cx - bw / 2.0 - pad_w) / scale))
-    y1 = int(round((cy - bh / 2.0 - pad_h) / scale))
-    x2 = int(round((cx + bw / 2.0 - pad_w) / scale))
-    y2 = int(round((cy + bh / 2.0 - pad_h) / scale))
-
-    x1 = max(0, min(w - 1, x1))
-    y1 = max(0, min(h - 1, y1))
-    x2 = max(x1 + 1, min(w, x2))
-    y2 = max(y1 + 1, min(h, y2))
+    x1 = max(0, min(w - 1, int(round((cx - bw / 2.0 - pad_w) / scale))))
+    y1 = max(0, min(h - 1, int(round((cy - bh / 2.0 - pad_h) / scale))))
+    x2 = max(x1 + 1, min(w, int(round((cx + bw / 2.0 - pad_w) / scale))))
+    y2 = max(y1 + 1, min(h, int(round((cy + bh / 2.0 - pad_h) / scale))))
     return (x1, y1, x2, y2), best_conf
 
 
@@ -140,29 +138,22 @@ def _rotate_frame(img_bgr: np.ndarray, deg: int) -> np.ndarray:
 
 
 def _ocr_lcd_labels(crop_bgr: np.ndarray) -> str:
-    """Quickly read small indicator labels ('kWh', '1.8.0', '15.8.0', 'kW') inside LCD crop."""
+    """Quickly read small indicator labels ('kWh', '1.8.0', '15.8.0', 'kW') if tesseract exists."""
+    if not _has_tesseract():
+        return ""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-    up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+    up = cv2.resize(gray, None, fx=1.8, fy=1.8, interpolation=cv2.INTER_CUBIC)
     clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(up)
-
-    # Try pytesseract (lightweight, already in requirements-render.txt)
     try:
         import pytesseract
-        txt = pytesseract.image_to_string(clahe, config="--oem 1 --psm 6")
-        if txt and txt.strip():
-            return txt.strip().lower()
+        txt = pytesseract.image_to_string(clahe, config="--oem 1 --psm 6", timeout=3)
+        return txt.strip().lower() if txt else ""
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def _score_kwh_text(text: str) -> Tuple[int, bool]:
-    """Return (kwh_score, is_rejected_screen) from OCR text on an LCD crop.
-
-    - Rejects LCD self-test (`88888888`).
-    - Positively scores `kWh` (not bare `kW`), and IEC OBIS codes `1.8.0` / `15.8.0`.
-    - Penalizes bare `kW`, `kVar`, `Hz`, or clock/date screens.
-    """
+    """Score kWh / OBIS 1.8.0 / 15.8.0 while rejecting 88888888 self-test and bare kW screens."""
     compact = re.sub(r"\s+", "", text.lower())
     if "88888" in compact:
         return -10, True
@@ -183,39 +174,25 @@ def _score_kwh_text(text: str) -> Tuple[int, bool]:
     return score, False
 
 
-def _detect_video_rotation(cap: cv2.VideoCapture, user_rotate_deg: int = 0) -> int:
-    """Use user-specified rotation, or auto-detect upright orientation on sideways phone videos."""
+def _detect_video_rotation(sample_frame: np.ndarray, user_rotate_deg: int = 0) -> int:
+    """Fast auto-orientation on a single mid-video frame (prefers 270 CCW on vertical phone video)."""
     if int(user_rotate_deg) % 360 != 0:
         return int(user_rotate_deg) % 360
 
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, int(total * 0.5))
-    ok, frame = cap.read()
-    if not ok or frame is None:
-        return 0
-
-    h, w = frame.shape[:2]
-    # If already landscape and YOLO finds LCD cleanly at 0 deg, keep 0 deg
+    h, w = sample_frame.shape[:2]
     if w >= h:
-        box0, conf0 = detect_lcd_box_onnx(frame, conf_thresh=0.35)
+        box0, conf0 = detect_lcd_box_onnx(sample_frame, conf_thresh=0.35)
         if box0 is not None and conf0 >= 0.45:
             return 0
 
-    # Otherwise check 0, 270 (90CCW), 90 (90CW), 180 — tie-break using upright label text
-    best_deg, best_metric = 0, -1.0
+    best_deg, best_conf = 270 if h > w else 0, -1.0
     for deg in (0, 270, 90, 180):
-        rf = _rotate_frame(frame, deg)
-        box, conf = detect_lcd_box_onnx(rf, conf_thresh=0.15)
-        metric = conf
-        if box is not None:
-            x1, y1, x2, y2 = box
-            crop = rf[y1:y2, x1:x2]
-            if crop.size > 0:
-                txt = _ocr_lcd_labels(crop)
-                if "kwh" in txt.replace(" ", "") or "iesco" in txt:
-                    metric += 0.50
-        if metric > best_metric:
-            best_metric, best_deg = metric, deg
+        rf = _rotate_frame(sample_frame, deg)
+        _, conf = detect_lcd_box_onnx(rf, conf_thresh=0.15)
+        # Slight tie-break preference for 270 (standard phone portrait-left rotation) over 90
+        score = conf + (0.04 if deg == 270 and h > w else 0.0)
+        if score > best_conf:
+            best_conf, best_deg = score, deg
     return best_deg
 
 
@@ -223,68 +200,98 @@ def extract_kwh_units_frame(
     video_path: str | Path,
     rotate_deg: int = 0,
     sample_fps: float = 2.0,
+    max_samples: int = 14,
     max_distinct: int = 6,
 ) -> ExtractedUnitsFrame:
-    """Scan a cycling meter video and isolate ONLY the sharpest Total kWh Units frame."""
+    """Fast frame-seek scanner: samples <=14 frames, deduplicates to <=6 screens, isolates kWh."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise FileNotFoundError(f"Could not open video: {video_path}")
 
     try:
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-        eff_rot = _detect_video_rotation(cap, user_rotate_deg=rotate_deg)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-        step = max(1, int(round(fps / max(sample_fps, 0.5))))
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
 
-        verified_kwh: List[Tuple[int, float, float, Tuple[int, int, int, int], float, np.ndarray, np.ndarray, str]] = []
+        # Pick <= max_samples evenly spaced frame indices via fast direct seek
+        if total > 0:
+            n_frames = min(max_samples, max(6, int((total / max(fps, 1.0)) * sample_fps)))
+            indices = sorted(set(int(i * (total - 1) / max(n_frames - 1, 1)) for i in range(n_frames)))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, indices[len(indices) // 2])
+            ok_mid, mid_frame = cap.read()
+        else:
+            indices = []
+            ok_mid, mid_frame = cap.read()
+
+        eff_rot = _detect_video_rotation(mid_frame, user_rotate_deg=rotate_deg) if (ok_mid and mid_frame is not None) else (int(rotate_deg) % 360)
+
         distinct_screens: List[Tuple[float, float, Tuple[int, int, int, int], float, np.ndarray, np.ndarray, np.ndarray]] = []
 
-        frame_idx = 0
-        while True:
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                break
-            if frame_idx % step == 0:
-                rf = _rotate_frame(frame, eff_rot)
-                box, conf = detect_lcd_box_onnx(rf, conf_thresh=0.20)
-                if box is not None:
-                    x1, y1, x2, y2 = box
-                    crop = rf[y1:y2, x1:x2]
-                    if crop.size > 0:
-                        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-                        sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-                        ts = frame_idx / fps
+        def process_frame(frame: np.ndarray, ts: float) -> None:
+            # Downscale huge 1080p/4K frames early for speed & low RAM on Render
+            fh, fw = frame.shape[:2]
+            if max(fh, fw) > 800:
+                sc = 800.0 / max(fh, fw)
+                frame = cv2.resize(frame, (int(fw * sc), int(fh * sc)), interpolation=cv2.INTER_AREA)
 
-                        txt = _ocr_lcd_labels(crop)
-                        kwh_score, rejected = _score_kwh_text(txt)
-                        if rejected:
-                            frame_idx += 1
-                            continue
+            rf = _rotate_frame(frame, eff_rot)
+            box, conf = detect_lcd_box_onnx(rf, conf_thresh=0.18)
+            if box is None:
+                return
+            x1, y1, x2, y2 = box
+            crop = rf[y1:y2, x1:x2]
+            if crop.size == 0:
+                return
 
-                        if kwh_score >= 4:
-                            verified_kwh.append((kwh_score, sharp, ts, box, conf, rf.copy(), crop.copy(), txt))
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            thumb = cv2.resize(gray, (48, 20), interpolation=cv2.INTER_AREA).astype(np.float32)
 
-                        # Track distinct LCD screens by downsampled crop fingerprint (skip duplicates)
-                        thumb = cv2.resize(gray, (48, 20), interpolation=cv2.INTER_AREA).astype(np.float32)
-                        matched_cluster = False
-                        for idx_c, item in enumerate(distinct_screens):
-                            prev_thumb = item[6]
-                            mad = float(np.mean(np.abs(thumb - prev_thumb)))
-                            if mad < 14.0:
-                                matched_cluster = True
-                                # Keep the sharper frame for this screen
-                                if sharp > item[1]:
-                                    distinct_screens[idx_c] = (ts, sharp, box, conf, rf.copy(), crop.copy(), thumb)
-                                break
-                        if not matched_cluster:
-                            distinct_screens.append((ts, sharp, box, conf, rf.copy(), crop.copy(), thumb))
-            frame_idx += 1
+            for idx_c, item in enumerate(distinct_screens):
+                if float(np.mean(np.abs(thumb - item[6]))) < 14.0:
+                    if sharp > item[1]:
+                        distinct_screens[idx_c] = (ts, sharp, box, conf, rf, crop, thumb)
+                    return
+            distinct_screens.append((ts, sharp, box, conf, rf, crop, thumb))
+
+        if indices:
+            for idx in indices:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    process_frame(frame, idx / max(fps, 1.0))
+        else:
+            step = max(1, int(round(fps / max(sample_fps, 0.5))))
+            f_i = 0
+            while len(distinct_screens) < max_samples:
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                if f_i % step == 0:
+                    process_frame(frame, f_i / max(fps, 1.0))
+                f_i += 1
     finally:
         cap.release()
 
-    distinct_out = [(it[0], it[4], it[5]) for it in sorted(distinct_screens, key=lambda x: x[1], reverse=True)[:max_distinct]]
+    if not distinct_screens:
+        raise RuntimeError("Could not detect any readable meter LCD frame in the uploaded video.")
 
-    # 1. Best case: explicit kWh / 1.8.0 / 15.8.0 screen verified!
+    # Run lightweight label OCR ONLY on the <=6 distinct sharpest screens (NOT all 60+ frames!)
+    top_distinct = sorted(distinct_screens, key=lambda x: x[1], reverse=True)[:max_distinct]
+    verified_kwh = []
+    filtered_distinct: List[Tuple[float, np.ndarray, np.ndarray]] = []
+
+    for ts, sharp, box, conf, rf, crop, _ in top_distinct:
+        txt = _ocr_lcd_labels(crop)
+        kwh_score, rejected = _score_kwh_text(txt)
+        if rejected:
+            continue
+        filtered_distinct.append((ts, rf, crop))
+        if kwh_score >= 4:
+            verified_kwh.append((kwh_score, sharp, ts, box, conf, rf, crop, txt))
+
+    if not filtered_distinct:
+        filtered_distinct = [(it[0], it[4], it[5]) for it in top_distinct]
+
     if verified_kwh:
         verified_kwh.sort(key=lambda x: (x[0], x[1]), reverse=True)
         _, sharp, ts, box, conf, best_frame, best_crop, tags = verified_kwh[0]
@@ -297,23 +304,18 @@ def extract_kwh_units_frame(
             sharpness=sharp,
             verified_kwh_screen=True,
             matched_tags=tags[:80],
-            distinct_frames=distinct_out,
+            distinct_frames=filtered_distinct,
         )
 
-    # 2. Fallback: return sharpest distinct LCD frame + distinct candidates for Gemini selection
-    if distinct_screens:
-        distinct_screens.sort(key=lambda x: x[1], reverse=True)
-        ts, sharp, box, conf, best_frame, best_crop, _ = distinct_screens[0]
-        return ExtractedUnitsFrame(
-            frame_bgr=best_frame,
-            crop_bgr=best_crop,
-            timestamp_s=ts,
-            lcd_box=box,
-            lcd_conf=conf,
-            sharpness=sharp,
-            verified_kwh_screen=False,
-            matched_tags="",
-            distinct_frames=distinct_out,
-        )
-
-    raise RuntimeError("Could not detect any readable meter LCD frame in the uploaded video.")
+    ts, sharp, box, conf, best_frame, best_crop, _ = top_distinct[0]
+    return ExtractedUnitsFrame(
+        frame_bgr=best_frame,
+        crop_bgr=best_crop,
+        timestamp_s=ts,
+        lcd_box=box,
+        lcd_conf=conf,
+        sharpness=sharp,
+        verified_kwh_screen=False,
+        matched_tags="",
+        distinct_frames=filtered_distinct,
+    )
