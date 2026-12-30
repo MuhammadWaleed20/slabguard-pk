@@ -106,5 +106,42 @@ class TestSlabGuardSystem(unittest.TestCase):
             self.assertAlmostEqual(r2["delta_kwh"], 6.5, places=2)
 
 
+    def test_video_units_extractor_ignores_non_kwh_screens(self) -> None:
+        import cv2
+        from slabguard.vision.video_units_extractor import _score_kwh_text, extract_kwh_units_frame
+
+        # 1. Verify kWh / OBIS scoring rejects self-test & bare kW
+        self.assertEqual(_score_kwh_text("88888888")[1], True)
+        self.assertGreater(_score_kwh_text("15.8.0 T1 0000921 kWh")[0], 0)
+        self.assertLess(_score_kwh_text("19.89.12 T1 0.994 kW")[0], 0)
+
+        # 2. Synthesize a 4-second cycling meter video: 88888888 -> Serial -> 000921 kWh -> 0.99 kW
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vid_path = Path(tmpdir) / "cycle.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(str(vid_path), fourcc, 5.0, (400, 240))
+            screens = [
+                ("88888888", ""),
+                ("01112300", "ID"),
+                ("0000921", "15.8.0 kWh"),
+                ("0.994", "kW"),
+            ]
+            for big, sub in screens:
+                frame = np.full((240, 400, 3), 230, dtype=np.uint8)
+                cv2.rectangle(frame, (60, 55), (340, 155), (150, 160, 150), -1)
+                cv2.rectangle(frame, (60, 55), (340, 155), (50, 55, 50), 3)
+                cv2.putText(frame, big, (82, 110), cv2.FONT_HERSHEY_SIMPLEX, 1.15, (25, 25, 25), 3)
+                if sub:
+                    cv2.putText(frame, sub, (82, 144), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (25, 25, 25), 2)
+                for _ in range(5):  # 1 second per screen
+                    writer.write(frame)
+            writer.release()
+
+            extracted = extract_kwh_units_frame(vid_path, sample_fps=2.0)
+            self.assertTrue(extracted.verified_kwh_screen)
+            self.assertGreaterEqual(extracted.timestamp_s, 1.8)
+            self.assertLessEqual(extracted.timestamp_s, 3.2)
+
+
 if __name__ == "__main__":
     unittest.main()

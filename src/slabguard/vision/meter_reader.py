@@ -15,6 +15,7 @@ import numpy as np
 import requests
 
 from slabguard.config import GEMINI_VISION_MODELS, load_dotenv_file
+from slabguard.vision.video_units_extractor import extract_kwh_units_frame
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".3gp"}
 _EASYOCR_READER: Any = None
@@ -32,6 +33,7 @@ class PhotoReadResult:
     raw_digits: Optional[str] = None
     model_used: Optional[str] = None
     enhanced_image_b64: Optional[str] = None
+    best_frame_index: Optional[int] = None
 
 
 def is_video_file(path: str | Path) -> bool:
@@ -164,7 +166,7 @@ def _call_gemini_vision(
         "Do NOT guess or invent decimals if no decimal point is lit. "
         "First transcribe the exact full digit string including leading zeros into raw_digits (for example '000871' or '00000855'), then strip leading zeros for kwh (for a printed bill, use PRESENT READING). "
         "Respond ONLY with JSON: "
-        '{"raw_digits": "<string>", "kwh": <number or null>, "screen_type": "kwh"|"bill"|"voltage"|"date"|"other", "note": "<brief explanation>"}'
+        '{"raw_digits": "<string>", "kwh": <number or null>, "screen_type": "kwh"|"bill"|"voltage"|"date"|"other", "best_frame_index": <1-based integer tile index or null>, "note": "<brief explanation>"}'
     )
 
     payload = {
@@ -212,6 +214,11 @@ def _call_gemini_vision(
             raw_digits = str(parsed.get("raw_digits") or "").strip() or None
             screen_type = str(parsed.get("screen_type", "other"))
             note = str(parsed.get("note", "")).strip()
+            raw_idx = parsed.get("best_frame_index")
+            try:
+                best_idx = int(raw_idx) if raw_idx is not None else None
+            except (TypeError, ValueError):
+                best_idx = None
 
             if val is not None:
                 return PhotoReadResult(
@@ -224,6 +231,7 @@ def _call_gemini_vision(
                     raw_digits=raw_digits,
                     model_used=used_model,
                     enhanced_image_b64=b64_img,
+                    best_frame_index=best_idx,
                 )
 
             # Model returned null — save as fallback but let spare models try too
@@ -238,6 +246,7 @@ def _call_gemini_vision(
                     raw_digits=raw_digits,
                     model_used=used_model,
                     enhanced_image_b64=b64_img,
+                    best_frame_index=best_idx,
                 )
         except Exception as exc:
             errors.append(f"{model_name} ({type(exc).__name__})")
@@ -435,28 +444,108 @@ def read_meter_or_bill_photo(
     )
 
 
+def _build_distinct_contact_sheet(distinct_frames: List[Tuple[float, np.ndarray, np.ndarray]]) -> np.ndarray:
+    tile_w, tile_h = 420, 320
+    tiles: List[np.ndarray] = []
+    for idx, (ts, frame_bgr, _crop) in enumerate(distinct_frames[:6], start=1):
+        enh = enhance_meter_for_viewing(frame_bgr, max_dim=480)
+        tile = cv2.resize(enh, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+        cv2.rectangle(tile, (6, 6), (92, 34), (0, 0, 0), -1)
+        cv2.putText(tile, f"#{idx} {ts:.1f}s", (12, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 180), 2)
+        tiles.append(tile)
+    while len(tiles) < 6:
+        tiles.append(np.zeros((tile_h, tile_w, 3), dtype=np.uint8))
+    return np.vstack([np.hstack(tiles[0:3]), np.hstack(tiles[3:6])])
+
+
 def read_meter_video(
     video_path: str | Path,
     last_known_kwh: Optional[float] = None,
     api_key: Optional[str] = None,
+    rotate_deg: int = 0,
 ) -> PhotoReadResult:
-    sheet = _build_video_contact_sheet(video_path, num_frames=6)
-    enhanced_b64 = _encode_jpeg_b64(sheet, max_dim=1100)
+    """Extract ONLY the sharpest Total kWh Units photo from a cycling meter video and read it."""
+    try:
+        extracted = extract_kwh_units_frame(video_path, rotate_deg=rotate_deg, sample_fps=2.0)
+    except Exception:
+        # Fallback to legacy 6-frame contact sheet if video cannot be parsed by extractor
+        sheet = _build_video_contact_sheet(video_path, num_frames=6)
+        enhanced_b64 = _encode_jpeg_b64(sheet, max_dim=1100)
+        gem_res = _call_gemini_vision(sheet, is_contact_sheet=True, api_key=api_key)
+        if gem_res is not None and gem_res.detected_kwh is not None:
+            gem_res.enhanced_image_b64 = enhanced_b64
+            return gem_res
+        note = gem_res.validation_note if gem_res else "Add GEMINI_API_KEY in .env to scan 30s meter videos."
+        return PhotoReadResult(
+            detected_kwh=None, confidence=0.0, method="video_no_key",
+            candidates=[], qr_payload=None, validation_note=note, enhanced_image_b64=enhanced_b64,
+        )
 
+    # Path A: Verified kWh / 1.8.0 / 15.8.0 Units frame isolated directly!
+    if extracted.verified_kwh_screen:
+        units_enh = enhance_meter_for_viewing(extracted.frame_bgr, max_dim=1024)
+        units_b64 = _encode_jpeg_b64(units_enh, max_dim=960)
+        gem_res = _call_gemini_vision(units_enh, is_contact_sheet=False, api_key=api_key)
+        if gem_res is not None and gem_res.detected_kwh is not None:
+            gem_res.method = "yolo_kwh_video_frame"
+            gem_res.enhanced_image_b64 = units_b64
+            gem_res.validation_note = (
+                f"Extracted kWh Units frame at {extracted.timestamp_s:.1f}s -> {gem_res.detected_kwh:g} kWh."
+            )
+            return gem_res
+
+        # Offline OCR fallback on the isolated kWh Units frame
+        raw_texts, confs, engine = _run_ocr(_prepare_gray(extracted.crop_bgr))
+        if raw_texts:
+            best_kwh, candidates, note = filter_meter_candidates(raw_texts, last_known_kwh=last_known_kwh)
+            if best_kwh is not None:
+                return PhotoReadResult(
+                    detected_kwh=best_kwh,
+                    confidence=round(float(np.mean(confs)), 2) if confs else 0.75,
+                    method=f"yolo_kwh_video_{engine}",
+                    candidates=candidates,
+                    qr_payload=None,
+                    validation_note=f"Extracted kWh Units frame at {extracted.timestamp_s:.1f}s. {note}",
+                    enhanced_image_b64=units_b64,
+                )
+
+        return PhotoReadResult(
+            detected_kwh=None,
+            confidence=0.0,
+            method="yolo_kwh_video_frame",
+            candidates=[],
+            qr_payload=None,
+            validation_note=(
+                f"Isolated the kWh Units photo at {extracted.timestamp_s:.1f}s, "
+                "but could not read digits automatically (check GEMINI_API_KEY or enter manually)."
+            ),
+            enhanced_image_b64=units_b64,
+        )
+
+    # Path B: Send up to 6 distinct sharpest LCD screens to Gemini and return ONLY the winning Units frame
+    distinct = extracted.distinct_frames or [(extracted.timestamp_s, extracted.frame_bgr, extracted.crop_bgr)]
+    sheet = _build_distinct_contact_sheet(distinct)
     gem_res = _call_gemini_vision(sheet, is_contact_sheet=True, api_key=api_key)
     if gem_res is not None and gem_res.detected_kwh is not None:
-        gem_res.enhanced_image_b64 = enhanced_b64
+        win_idx = (gem_res.best_frame_index or 1) - 1
+        win_idx = max(0, min(len(distinct) - 1, win_idx))
+        win_ts, win_frame, _ = distinct[win_idx]
+        win_enh = enhance_meter_for_viewing(win_frame, max_dim=1024)
+        gem_res.enhanced_image_b64 = _encode_jpeg_b64(win_enh, max_dim=960)
+        gem_res.validation_note = (
+            f"Extracted kWh Units frame at {win_ts:.1f}s (ignored non-unit screens) -> {gem_res.detected_kwh:g} kWh."
+        )
         return gem_res
 
-    note = gem_res.validation_note if gem_res else "Add GEMINI_API_KEY in .env to scan 30s meter videos."
+    single_enh = enhance_meter_for_viewing(extracted.frame_bgr, max_dim=1024)
     return PhotoReadResult(
         detected_kwh=None,
         confidence=0.0,
         method="video_no_key",
         candidates=[],
         qr_payload=None,
-        validation_note=note,
-        enhanced_image_b64=enhanced_b64,
+        validation_note=gem_res.validation_note if gem_res else "Add GEMINI_API_KEY in .env to scan meter videos.",
+        enhanced_image_b64=_encode_jpeg_b64(single_enh, max_dim=960),
     )
 
 
@@ -467,5 +556,5 @@ def read_meter_media(
     rotate_deg: int = 0,
 ) -> PhotoReadResult:
     if is_video_file(media_path):
-        return read_meter_video(media_path, last_known_kwh=last_known_kwh, api_key=api_key)
+        return read_meter_video(media_path, last_known_kwh=last_known_kwh, api_key=api_key, rotate_deg=rotate_deg)
     return read_meter_or_bill_photo(media_path, last_known_kwh=last_known_kwh, api_key=api_key, rotate_deg=rotate_deg)

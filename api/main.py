@@ -31,7 +31,7 @@ SESSION_COOKIE = "eg_session"
 app = FastAPI(
     title="ElectroGuard",
     description="Simple multi-user electricity usage & protected-slab tracker.",
-    version="3.2.0",
+    version="3.3.0",
 )
 
 
@@ -166,11 +166,12 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "service": "electroguard",
-        "version": "3.2.0",
+        "version": "3.3.0",
         "database": db.backend,
         "google_auth_enabled": bool(os.getenv("GOOGLE_CLIENT_ID", "").strip()),
         "smtp_enabled": bool(os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip()),
         "model_ready": MODEL_BUNDLE_PATH.exists(),
+        "yolo_lcd_model_ready": (PROJECT_ROOT / "models" / "yolov8n_lcd_best.onnx").exists(),
     }
 
 
